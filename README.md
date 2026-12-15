@@ -1,0 +1,177 @@
+# GabrielBoost MVP 0.1 — otimizador de CS2 sem snake oil
+
+Protótipo feito para o PC do Gabriel (Ryzen 7 5700X + RTX 4060 Ti 8 GB +
+32 GB DDR4-3200 + NVMe), inspirado nos apps de "boost" famosos, mas com
+três diferenças importantes:
+
+1. **Diagnóstico primeiro** — mostra CPU, GPU, RAM (velocidade real),
+   placa-mãe, Windows, Hz do monitor, plano de energia e onde está o CS2.
+2. **Tudo é reversível** — cada alteração guarda o valor anterior em
+   `%LOCALAPPDATA%\GabrielBoost\backup.json` e o botão *Reverter tudo*
+   restaura exatamente como estava.
+3. **Sem promessa mágica** — cada tweak tem um selo de evidência
+   (alta / média / experimental). Nada de "+200 FPS garantido".
+
+## O que ele NÃO faz (de propósito)
+
+- Não abre, lê nem injeta código no `cs2.exe` (zero risco de VAC por isso).
+- Não desativa Windows Defender/antivírus, Secure Boot, TPM ou anticheat.
+- Não faz "limpeza de registro" nem "limpeza de RAM" (placebo clássico).
+- Não mexe na BIOS sozinho. XMP/DOCP, PBO e Curve Optimizer são guiados
+  manualmente, porque um valor errado pode travar o PC.
+
+## Como usar (Windows)
+
+Requer Python 3.10+ instalado (python.org, marcando "Add to PATH") —
+ou gere o `.exe` com `build_exe.bat`.
+
+```bat
+python gabriel_boost.py              :: abre a interface
+python gabriel_boost.py --scan       :: só diagnóstico (não altera nada)
+python gabriel_boost.py --apply-safe --dry-run   :: simula
+python gabriel_boost.py --apply-safe             :: aplica os seguros
+python gabriel_boost.py --restore                :: desfaz tudo
+```
+
+Ordem recomendada: **diagnosticar → simular → aplicar → benchmark →
+comparar**. Se piorar, reverta.
+
+## Tweaks incluídos
+
+| Tweak | Evidência | Padrão |
+|---|---|---|
+| Plano de energia Desempenho Máximo | média | ligado |
+| Windows Game Mode | média | ligado |
+| Game DVR (gravação em fundo) desligado | média | ligado |
+| Aceleração do mouse desligada | alta p/ consistência | ligado |
+| CS2 na GPU dedicada (alto desempenho) | média | ligado |
+| HAGS (agendamento de GPU por hardware) | experimental | desligado |
+| Desativar otimizações de tela cheia | experimental | desligado |
+| Limpeza de temporários > 7 dias (com prévia) | organização | manual |
+| `autoexec.cfg` com `fps_max 0` (sem sobrescrever o seu) | básico | manual |
+
+## Como medir de verdade (antes/depois)
+
+FPS médio sozinho engana. O que importa em CS2 é **1% low** e
+**frametime** (stutter). Protocolo:
+
+1. Instale o mapa de benchmark da Workshop (ex.: "CS2 FPS Benchmark")
+   e o CapFrameX ou PresentMon para capturar.
+2. Rode o benchmark **3 vezes** antes de aplicar qualquer coisa;
+   anote média, 1% low e 0.1% low (use a mediana das 3).
+3. Aplique os tweaks, reinicie se pedido, rode **3 vezes** de novo
+   nas mesmas condições (mesma resolução/config, mesmos apps abertos).
+4. Só considere ganho se a mediana melhorar além da variação entre
+   rodadas. Diferença de 1–2% é ruído.
+
+## Checklist manual que costuma valer mais que qualquer tweak
+
+- [ ] **XMP/DOCP ligado na BIOS** — RAM a 3200 MHz de verdade
+      (o diagnóstico mostra a velocidade real; se aparecer 2133/2400,
+      esse é provavelmente o maior ganho disponível).
+- [ ] **Monitor no Hz máximo** no Windows (o diagnóstico mostra o Hz atual).
+- [ ] **NVIDIA Reflex** ligado no CS2 (testar "Ativado" vs "Ativado + Boost").
+- [ ] **Driver NVIDIA atualizado** e, no painel, modo de energia
+      "Preferir desempenho máximo" só para o CS2.
+- [ ] **Temperaturas**: CPU/GPU durante a partida (HWMonitor). 5700X
+      quente = boost menor. PBO + Curve Optimizer negativo leve
+      (ex.: −15) pode ajudar se a refrigeração aguentar — testar estabilidade.
+- [ ] **Resolução/config**: sombras e shader detail são os maiores
+      custos; 1280×960 esticado é o padrão competitivo.
+- [ ] Fechar overlay/gravadores que você não usa (Discord, GeForce overlay)
+      durante o benchmark para comparar limpo.
+
+## Expectativa realista para esse PC
+
+Com 5700X + 4060 Ti em 1080p baixo/competitivo, referências públicas
+ficam aproximadamente entre **360–470 FPS médios** dependendo de mapa, config e
+benchmark, com 1% lows bem abaixo disso. Se o seu PC já está nessa
+faixa com XMP ligado e monitor no Hz certo, um otimizador honesto
+entrega poucos % e menos stutter — não +45%. Ganhos gigantes nos
+vídeos geralmente vêm de PC desconfigurado (RAM sem XMP, monitor em
+60 Hz, plano de energia econômico, gravação em fundo) ou de comparações
+em cenas diferentes.
+
+## Próximos passos do projeto
+
+- v0.2: leitura de frametime integrada (PresentMon) com gráfico antes/depois.
+- v0.3: guia de BIOS por fabricante da placa-mãe (XMP/PBO/ReBAR) com fotos.
+- v1.0: instalador `.exe` assinado, página do produto e — se fizer
+  sentido — licença paga. Sem vender promessa que o benchmark não sustenta.
+
+## Novidades da v0.2
+
+- **Área de input lag**: botão/CLI `--input-lag` com Hz do monitor, ms por
+  quadro, estado da aceleração do mouse e do Game DVR, ping/jitter e
+  recomendações (Reflex, V-Sync/G-Sync, polling rate, cabo vs Wi-Fi).
+- **Experimentos de registro reversíveis** (desligados por padrão, exigem
+  admin e reinício): suspensão seletiva de USB e o clássico
+  NetworkThrottlingIndex/SystemResponsiveness — este último rotulado como
+  "placebo provável", incluído só para teste A/B com benchmark.
+
+## A linha que não cruzamos
+
+Mesmo com backup e por conta e risco do usuário, o GabrielBoost não inclui:
+desativar Defender/antivírus, alterações em nível de kernel, contorno de
+anticheat nem qualquer alteração/injeção no processo do CS2. Motivos
+práticos: risco de ban (VAC/FACEIT/GamersClub), PC desprotegido e ganho de
+FPS não comprovado. Se um dia o app virar produto, essas funções também
+destruiriam a confiança que é o diferencial dele. O caminho "admin" do app
+é: tweaks de registro documentados, reversíveis, um de cada vez, com
+benchmark antes/depois registrado.
+
+## Novidades da v0.3
+
+- **Layout em guias**: Visão geral · Windows · Registro · Mouse · CS2 ·
+  Input Lag · Administrador.
+- **Visão geral só informativa**: tipo de conexão atual (cabo/Wi-Fi),
+  Hz atual do monitor (com ms por quadro) e se o CS2 foi encontrado.
+- **Guia Administrador com log**: todo comando/ação executado pelo app é
+  registrado com data/hora em `%LOCALAPPDATA%\GabrielBoost\admin.log`
+  (também via CLI `--admin-log`), junto do ponto de restauração e do
+  botão de reverter tudo.
+
+## Novidades da v0.4 — .exe + atualização por comando
+
+Sim: dá para compilar, publicar e atualizar igual a um programa normal.
+
+**Como funciona o ciclo completo**
+
+1. O código fica num repositório GitHub `gabrielboost`.
+2. Ao criar uma tag `v0.4.0`, o GitHub Actions
+   (`.github/workflows/build-windows.yml`) compila o `GabrielBoost.exe`
+   numa máquina Windows, roda os testes, gera o `update.json` com o
+   SHA256 do executável e publica tudo numa *release*.
+3. No PC do usuário, o app consulta
+   `https://github.com/gwsouza/gabrielboost/releases/latest/download/update.json`,
+   compara a versão, baixa o novo `.exe`, **confere o SHA256** e só então
+   troca o executável (guardando `.bak` da versão anterior) e reabre.
+
+**Comandos**
+
+```bat
+GabrielBoost.exe --version
+GabrielBoost.exe --check-update
+GabrielBoost.exe --update
+```
+
+Na interface, os botões ficam na guia **Administrador**.
+
+**Para publicar uma nova versão**
+
+```bash
+# 1) subir VERSION em gabriel_boost.py, commitar
+git tag v0.5.0
+git push origin main --tags
+# 2) o Actions compila e publica a release sozinho
+```
+
+**Observações honestas**
+
+- A compilação precisa rodar no Windows (aqui o ambiente é Linux), por
+  isso usamos o GitHub Actions como "fábrica" do .exe.
+- Sem certificado de assinatura de código, o Windows SmartScreen pode
+  mostrar "editor desconhecido" nas primeiras versões. Assinar é o passo
+  natural quando virar produto.
+- Antes da primeira release, troque `gwsouza` em
+  `DEFAULT_UPDATE_MANIFEST_URL` pelo usuário real do GitHub.
