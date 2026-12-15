@@ -2404,7 +2404,12 @@ def generated_keys_history() -> list[dict]:
 def generate_and_record_key(tipo: str = "cliente", dias: int = 30,
                             secret: str | None = None,
                             now: float | None = None) -> str:
-    """Gera a key e registra no histórico local (sem guardar a key)."""
+    """Gera a key e registra no histórico LOCAL do PC do admin.
+
+    O histórico guarda a key completa para o admin poder reenviá-la ao
+    cliente (botão "Ver keys geradas"). Fica só neste PC, nunca vai
+    para o log. Cuidado: quem tiver acesso ao arquivo tem keys válidas.
+    """
     key = generate_key(tipo=tipo, dias=dias, secret=secret, now=now)
     info = parse_key(key, secret=secret)
     history = generated_keys_history()
@@ -2412,12 +2417,49 @@ def generate_and_record_key(tipo: str = "cliente", dias: int = 30,
         "id": info["id"], "tipo": info["tipo"], "dias": info["dias"],
         "permanente": info["permanente"],
         "gerada_em": time.time() if now is None else now,
+        "key": key,
     })
     generated_keys_file().write_text(
         json.dumps(history, indent=2), encoding="utf-8")
     log_event("KEY_GERADA",
               f"tipo={info['tipo']} dias={info['dias']} id={info['id']}")
     return key
+
+
+def _save_generated_keys_history(history: list[dict]) -> None:
+    generated_keys_file().write_text(
+        json.dumps(history, indent=2, ensure_ascii=False),
+        encoding="utf-8")
+
+
+def delete_generated_key(key_id: str) -> bool:
+    """Remove um item do histórico local. True se removeu."""
+    history = generated_keys_history()
+    kept = [item for item in history if item.get("id") != key_id]
+    if len(kept) == len(history):
+        return False
+    _save_generated_keys_history(kept)
+    log_event("KEY_HISTORICO_EXCLUIR", f"id={key_id}")
+    return True
+
+
+def clear_generated_keys() -> int:
+    """Limpa todo o histórico local. Retorna quantos itens saíram."""
+    count = len(generated_keys_history())
+    _save_generated_keys_history([])
+    log_event("KEY_HISTORICO_LIMPAR", f"itens={count}")
+    return count
+
+
+def format_generated_key(item: dict) -> str:
+    """Linha do painel 'Ver keys geradas' (tipo, duração, data, key)."""
+    validade = ("permanente" if item.get("permanente")
+                else f"{item.get('dias')} dia(s)")
+    gerada = item.get("gerada_em")
+    data = (time.strftime("%d/%m/%Y %H:%M", time.localtime(gerada))
+            if isinstance(gerada, (int, float)) else "?")
+    key = item.get("key") or "não registrada (gerada em versão antiga)"
+    return (f"{item.get('tipo')} · {validade} · gerada em {data}\n{key}")
 
 
 # ---------------------------------------------------------------------------
@@ -5248,6 +5290,11 @@ def _launch_gui_once(theme_name: str) -> str | None:
         tk.Label(frame, text="🔑 Gerar key de cliente",
                  font=("Segoe UI", 12, "bold"), fg=FG, bg=BG).pack(
                      anchor="w", padx=6, pady=(12, 2))
+        tk.Label(frame, text="A validade começa quando o cliente ativa "
+                             "a key, não na geração — pode gerar hoje e "
+                             "enviar depois.",
+                 font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
+                 justify="left").pack(anchor="w", padx=6, pady=(0, 4))
         key_out = _RoundedEntry(frame, pal, width=52, bg=BG,
                                 font=("Consolas", 11), height=42)
         key_out.pack(anchor="w", padx=6)
@@ -5255,15 +5302,97 @@ def _launch_gui_once(theme_name: str) -> str | None:
         key_bar.pack(anchor="w", padx=2, pady=6)
 
         def show_history() -> None:
-            lines = ["Histórico de keys geradas (sem a key em si):"]
-            for item in reversed(generated_keys_history()[-30:]):
-                validade = ("permanente" if item.get("permanente")
-                            else f"{item.get('dias')} dia(s)")
-                lines.append(f"- id={item.get('id')} tipo={item.get('tipo')} "
-                             f"validade={validade}")
-            if len(lines) == 1:
-                lines.append("(nenhuma ainda)")
-            show("admin", "\n".join(lines))
+            """Painel com as keys geradas neste PC (copiar/excluir)."""
+            dialog = tk.Toplevel(root)
+            dialog.title("Keys geradas neste PC")
+            dialog.geometry(
+                f"760x520+{root.winfo_rootx() + 180}"
+                f"+{root.winfo_rooty() + 110}")
+            dialog.minsize(620, 380)
+            dialog.configure(bg=BG)
+            _apply_window_icon(dialog)
+            tk.Label(dialog, text="Keys geradas neste PC",
+                     font=("Segoe UI", 14, "bold"), fg=FG, bg=BG).pack(
+                         anchor="w", padx=18, pady=(14, 2))
+            tk.Label(dialog, text="A validade começa quando o cliente "
+                                  "ativa. Este histórico fica só neste "
+                                  "PC e contém keys válidas — trate o "
+                                  "arquivo como segredo.",
+                     font=("Segoe UI", 9), fg=MUTED, bg=BG,
+                     wraplength=700, justify="left").pack(
+                         anchor="w", padx=18, pady=(0, 8))
+            list_canvas = tk.Canvas(dialog, bg=BG, highlightthickness=0)
+            list_scroll = tk.Scrollbar(
+                dialog, orient="vertical", command=list_canvas.yview,
+                width=10, bg=pal["OFF"], troughcolor=BG,
+                activebackground=pal["BORDER_STRONG"], relief="flat",
+                highlightthickness=0, borderwidth=0)
+            list_canvas.configure(yscrollcommand=list_scroll.set)
+            list_scroll.pack(side="right", fill="y", pady=8)
+            list_canvas.pack(fill="both", expand=True, padx=(14, 4),
+                             pady=4)
+            list_frame = tk.Frame(list_canvas, bg=BG)
+            list_window = list_canvas.create_window(
+                (0, 0), window=list_frame, anchor="nw")
+            list_frame.bind("<Configure>", lambda _e: list_canvas.configure(
+                scrollregion=list_canvas.bbox("all")))
+            list_canvas.bind("<Configure>", lambda e: list_canvas.itemconfigure(
+                list_window, width=e.width))
+
+            def render_keys() -> None:
+                for child in list_frame.winfo_children():
+                    child.destroy()
+                history = list(reversed(generated_keys_history()))
+                if not history:
+                    tk.Label(list_frame, text="Nenhuma key gerada ainda.",
+                             font=("Segoe UI", 10), fg=MUTED,
+                             bg=BG).pack(anchor="w", padx=8, pady=8)
+                    return
+                for item in history:
+                    row = tk.Frame(list_frame, bg=CARD,
+                                   highlightthickness=1,
+                                   highlightbackground=pal["BORDER"])
+                    row.pack(fill="x", padx=4, pady=4)
+                    tk.Label(row, text=format_generated_key(item),
+                             font=("Consolas", 9), fg=FG, bg=CARD,
+                             justify="left", anchor="w").pack(
+                                 side="left", padx=12, pady=8)
+                    actions = tk.Frame(row, bg=CARD)
+                    actions.pack(side="right", padx=8, pady=8)
+                    if item.get("key"):
+                        _GsButton(actions, pal, "Copiar",
+                                  lambda k=item["key"]: (
+                                      root.clipboard_clear(),
+                                      root.clipboard_append(k),
+                                      status.config(
+                                          text="Key copiada.")),
+                                  kind="secondary", bg=CARD,
+                                  height=32).pack(side="left", padx=3)
+                    _GsButton(actions, pal, "Excluir",
+                              lambda i=item.get("id"): (
+                                  delete_generated_key(i), render_keys()),
+                              kind="ghost", bg=CARD,
+                              height=32).pack(side="left", padx=3)
+
+            render_keys()
+            footer = tk.Frame(dialog, bg=BG)
+            footer.pack(fill="x", padx=14, pady=10)
+
+            def clear_all() -> None:
+                if messagebox.askyesno(
+                        APP_NAME, "Limpar todo o histórico de keys "
+                                  "geradas? As keys continuam válidas; "
+                                  "só some o registro local.",
+                        parent=dialog):
+                    clear_generated_keys()
+                    render_keys()
+
+            _GsButton(footer, pal, "Limpar tudo", clear_all,
+                      kind="ghost", bg=BG).pack(side="left", padx=4)
+            _GsButton(footer, pal, "Fechar", dialog.destroy,
+                      kind="primary", bg=BG).pack(side="right", padx=4)
+            dialog.transient(root)
+            dialog.grab_set()
 
         def do_generate(tipo: str, dias: int) -> None:
             if tipo == "admin" and not messagebox.askyesno(
@@ -5273,7 +5402,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
             key = generate_and_record_key(tipo=tipo, dias=dias)
             key_out.delete(0, "end")
             key_out.insert(0, key)
-            show_history()
+            status.config(text="Key gerada. A validade começa quando o "
+                               "cliente ativar.")
 
         for dias in KEY_DURATIONS:
             btn(key_bar, f"{dias} dia" + ("s" if dias > 1 else ""),
@@ -5282,7 +5412,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
         btn(key_bar, "Copiar key", lambda: (
             root.clipboard_clear(), root.clipboard_append(key_out.get()),
             status.config(text="Key copiada.")))
-        btn(key_bar, "Histórico", show_history)
+        btn(key_bar, "Ver keys geradas", show_history)
 
         # link do Discord do botao "Solicite sua key" (tela de ativacao)
         tk.Label(frame, text="💬 Link do Discord para solicitar key",

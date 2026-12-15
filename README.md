@@ -464,3 +464,20 @@ e reinicia uma vez no final. A pendência persiste entre aberturas e
 some sozinha quando o app detecta que o PC reiniciou (horário de
 boot novo). Fechar o app com pendência mostra um único aviso gentil,
 com opção de fechar mesmo assim.
+
+### Keys geradas e validade (v0.5.2)
+
+No painel Administrador, **"Ver keys geradas"** lista as keys já
+geradas neste PC (tipo, duração, data de geração e a key completa),
+com **Copiar** por item para reenviar ao cliente, **Excluir** por item
+e **Limpar tudo** com confirmação. Para isso o histórico local
+(`keys_geradas.json` na pasta de dados) passou a guardar a key
+completa — **só no PC do admin e nunca no log**. Cuidado: esse
+arquivo contém keys válidas; quem tiver acesso a ele pode usar as
+keys. Keys geradas em versões antigas aparecem como "não registrada".
+Excluir/limpar o histórico não invalida as keys, só apaga o registro
+local.
+
+A **validade só começa na ativação**, não na geração: uma key de 30
+dias gerada hoje e ativada daqui a 30 dias vale por 30 dias inteiros
+a partir da ativação.

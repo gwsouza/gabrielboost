@@ -161,7 +161,10 @@ def test_admin_visibilidade_e_historico(tmp_path, monkeypatch):
     key = gb.generate_and_record_key("cliente", 30, secret=SECRET_TESTE)
     history = gb.generated_keys_history()
     assert history and history[-1]["dias"] == 30
-    assert key not in str(history)  # histórico não expõe a key
+    # histórico LOCAL do admin guarda a key completa p/ reenviar ao cliente
+    assert history[-1]["key"] == key
+    # mas a key nunca vai para o log
+    assert key not in gb.read_admin_log()
 
 
 def test_tema_dark_white_persistencia(tmp_path, monkeypatch):
@@ -1029,3 +1032,46 @@ def test_reinicializacao_pendente_acumula_e_limpa_apos_boot(
     reboot_ids = {t.id for t in gb.STATIC_TWEAKS if t.needs_reboot}
     assert reboot_ids == {"hags", "usb_selective_suspend_off",
                           "network_throttling_off"}
+
+
+def test_validade_comeca_na_ativacao_nao_na_geracao(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("GSBOOST_SECRET", SECRET_TESTE)
+    gerada_em = 1_700_000_000
+    key = gb.generate_key("cliente", 30, secret=SECRET_TESTE,
+                          now=gerada_em)
+    # cliente ativa 30 dias depois de gerada: periodo inteiro a partir
+    # da ativacao, nao da geracao
+    ativada_em = gerada_em + 30 * 86400
+    status = gb.activate_key(key, now=ativada_em)
+    assert status["ativa"] and status["dias_restantes"] == 30
+    assert status["expira_em"] == ativada_em + 30 * 86400
+    status = gb.license_status(now=ativada_em + 29 * 86400)
+    assert status["ativa"] and status["dias_restantes"] == 1
+
+
+def test_historico_keys_excluir_limpar_e_antigas(tmp_path, monkeypatch):
+    import json as _json
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("GSBOOST_SECRET", SECRET_TESTE)
+    k1 = gb.generate_and_record_key("cliente", 7, secret=SECRET_TESTE)
+    k2 = gb.generate_and_record_key("admin", 0, secret=SECRET_TESTE)
+    history = gb.generated_keys_history()
+    assert [h["key"] for h in history] == [k1, k2]
+    linha = gb.format_generated_key(history[0])
+    assert "cliente" in linha and "7 dia(s)" in linha and k1 in linha
+    # item antigo sem a key registrada
+    antiga = {"id": "abc", "tipo": "cliente", "dias": 30,
+              "permanente": False, "gerada_em": 1_700_000_000}
+    assert "não registrada" in gb.format_generated_key(antiga)
+    # excluir um item, depois limpar tudo
+    assert gb.delete_generated_key(history[0]["id"]) is True
+    assert gb.delete_generated_key("inexistente") is False
+    assert [h["key"] for h in gb.generated_keys_history()] == [k2]
+    assert gb.clear_generated_keys() == 1
+    assert gb.generated_keys_history() == []
+    # keys nunca aparecem no log
+    assert k1 not in gb.read_admin_log()
+    assert k2 not in gb.read_admin_log()
