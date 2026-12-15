@@ -25,8 +25,10 @@ import urllib.request
 import json
 import os
 import re
+import statistics
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -626,14 +628,14 @@ TWEAK_CATEGORY = {
     "mouse_accel_off": "Mouse",
     "hags": "Registro",
     "usb_selective_suspend_off": "Registro",
-    "network_throttling_off": "Registro",
+    "network_throttling_off": "Rede",
     "gpu_preference_cs2": "CS2",
     "fullscreen_opt_off": "Registro",
 }
 
 
 # ---------------------------------------------------------------------------
-# Área de input lag (medição + recomendações; sem tocar no processo do jogo)
+# Rede: diagnóstico, ping/jitter/perda e MTU (somente leitura)
 # ---------------------------------------------------------------------------
 
 def parse_ping_times(output: str) -> list[int]:
@@ -642,14 +644,201 @@ def parse_ping_times(output: str) -> list[int]:
                                        flags=re.IGNORECASE)]
 
 
+def parse_ping_samples(output: str) -> list[float]:
+    """Tempos de cada resposta (ms). `tempo<1ms`/`time<1ms` vira 0.5 ms."""
+    samples: list[float] = []
+    for op, value in re.findall(r"(?:tempo|time)\s*([=<])\s*(\d+(?:[.,]\d+)?)\s*ms",
+                                output or "", flags=re.IGNORECASE):
+        ms = float(value.replace(",", "."))
+        samples.append(0.5 if op == "<" and ms <= 1 else ms)
+    return samples
+
+
+def ping_statistics(times: list[float], sent: int) -> dict:
+    """Latência, jitter (variação média entre respostas seguidas) e perda %."""
+    sent = max(int(sent), len(times), 1)
+    received = len(times)
+    stats: dict[str, Any] = {
+        "enviados": sent, "respostas": received,
+        "perda_pct": round(100.0 * (sent - received) / sent, 1),
+    }
+    if times:
+        diffs = [abs(b - a) for a, b in zip(times, times[1:])]
+        stats.update({
+            "min_ms": round(min(times), 1),
+            "media_ms": round(statistics.fmean(times), 1),
+            "max_ms": round(max(times), 1),
+            "jitter_ms": round(statistics.fmean(diffs), 1) if diffs else 0.0,
+        })
+    return stats
+
+
+def summarize_ping_output(output: str, sent: int) -> dict:
+    return ping_statistics(parse_ping_samples(output), sent)
+
+
+def interpret_ping(stats: dict) -> list[str]:
+    """Interpretação simples do resultado (sem promessas)."""
+    notes: list[str] = []
+    if not stats.get("respostas"):
+        return ["Sem respostas: host inacessível, ICMP bloqueado ou rede fora do ar."]
+    loss = stats.get("perda_pct", 0)
+    jitter = stats.get("jitter_ms", 0)
+    avg = stats.get("media_ms", 0)
+    if loss >= 5:
+        notes.append(f"Perda de {loss}% é alta: tende a causar teleporte/rubber-banding no jogo.")
+    elif loss > 0:
+        notes.append(f"Perda de {loss}%: pequena, mas em jogo competitivo qualquer perda aparece.")
+    else:
+        notes.append("Sem perda de pacotes neste teste. 👍")
+    if jitter >= 10:
+        notes.append(f"Jitter de {jitter} ms é alto (instabilidade): tiros podem parecer atrasados. "
+                     "Teste no cabo e pingando o gateway para isolar se é rede local ou internet.")
+    elif jitter >= 3:
+        notes.append(f"Jitter de {jitter} ms: moderado; em Wi-Fi é comum, no cabo deveria ser menor.")
+    else:
+        notes.append(f"Jitter de {jitter} ms: conexão estável neste teste.")
+    if avg >= 80:
+        notes.append(f"Latência média de {avg} ms é alta para servidor brasileiro; "
+                     "confira a região do servidor e a rota do provedor.")
+    return notes
+
+
+def ping_test(host: str, count: int = 20, runner=run) -> dict:
+    """Ping sob demanda com N amostras (comando oculto via run())."""
+    host = (host or "").strip() or "1.1.1.1"
+    if IS_WINDOWS:
+        cmd = ["ping", "-n", str(count), "-w", "1000", host]
+    else:
+        cmd = ["ping", "-c", str(count), "-W", "1", host]
+    output = runner(cmd, timeout=count * 2 + 15)
+    stats = summarize_ping_output(output, count)
+    stats["host"] = host
+    stats["interpretacao"] = interpret_ping(stats)
+    return stats
+
+
 def ping_stats(host: str, count: int = 10) -> dict:
-    flag = "-n" if IS_WINDOWS else "-c"
-    times = parse_ping_times(run(["ping", flag, str(count), host], timeout=30))
-    if not times:
-        return {"host": host, "respostas": 0}
-    return {"host": host, "respostas": len(times), "min_ms": min(times),
-            "media_ms": round(sum(times) / len(times), 1), "max_ms": max(times),
-            "jitter_ms": max(times) - min(times)}
+    return ping_test(host, count)
+
+
+# --- MTU: maior payload sem fragmentação (diagnóstico; nada é alterado) ---
+
+_FRAGMENT_HINTS = ("fragmentado", "fragmented", "fragmentation needed",
+                   "message too long", "pacote precisa")
+
+
+def mtu_probe_succeeded(output: str) -> bool:
+    """True se o ping com DF respondeu sem precisar fragmentar."""
+    text = (output or "").lower()
+    if any(hint in text for hint in _FRAGMENT_HINTS):
+        return False
+    return bool(parse_ping_samples(output))
+
+
+def mtu_probe(host: str, payload: int, runner=run) -> bool:
+    if IS_WINDOWS:
+        cmd = ["ping", "-f", "-l", str(payload), "-n", "1", "-w", "2000", host]
+    else:
+        cmd = ["ping", "-M", "do", "-s", str(payload), "-c", "1", "-W", "2", host]
+    return mtu_probe_succeeded(runner(cmd, timeout=10))
+
+
+def find_max_payload(probe, lo: int = 576, hi: int = 1472) -> int | None:
+    """Busca binária do maior payload (bytes) aceito sem fragmentação.
+
+    `probe(payload) -> bool`. Retorna None se nem `lo` passa (host não
+    responde a ICMP ou caminho muito restrito).
+    """
+    if not probe(lo):
+        return None
+    if probe(hi):
+        return hi
+    # invariante: lo passa, hi não passa
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if probe(mid):
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def mtu_test(host: str = "1.1.1.1", runner=run) -> dict:
+    """Descobre o MTU do caminho. Somente diagnóstico: NÃO altera nada."""
+    host = (host or "").strip() or "1.1.1.1"
+    payload = find_max_payload(lambda p: mtu_probe(host, p, runner))
+    if payload is None:
+        return {"host": host, "ok": False,
+                "interpretacao": ["Não consegui medir: o host pode bloquear ICMP "
+                                  "ou o caminho exige MTU muito baixo. "
+                                  "Nada foi alterado no seu PC."]}
+    mtu = payload + 28  # 20 bytes IP + 8 bytes ICMP
+    notes = [f"Maior payload sem fragmentação: {payload} bytes → MTU do caminho ≈ {mtu}."]
+    if mtu >= 1500:
+        notes.append("MTU padrão de Ethernet (1500): nada a ajustar.")
+    elif mtu >= 1492:
+        notes.append("MTU típico de PPPoE/fibra (1492): normal, sem ação necessária.")
+    else:
+        notes.append("MTU abaixo do usual: pode ser VPN, túnel ou provedor. "
+                     "Só vale mexer com teste A/B e reversão — o GS Boost não "
+                     "altera MTU automaticamente.")
+    return {"host": host, "ok": True, "payload_max": payload,
+            "mtu_recomendado": mtu, "interpretacao": notes}
+
+
+def normalize_network_info(raw: Any, adapters: Any = None) -> dict:
+    """Normaliza a saída do PowerShell (Get-NetIPConfiguration/Get-NetAdapter)."""
+    cfg = raw if isinstance(raw, dict) else {}
+    adapter_list = adapters if isinstance(adapters, list) else (
+        [adapters] if isinstance(adapters, dict) else [])
+    adapter_list = [a for a in adapter_list if isinstance(a, dict)]
+
+    def first(value: Any) -> Any:
+        if isinstance(value, list):
+            return value[0] if value else None
+        return value
+
+    dns = cfg.get("DNSServer") or cfg.get("dns") or []
+    if isinstance(dns, dict):
+        dns = dns.get("ServerAddresses") or []
+    if isinstance(dns, str):
+        dns = [dns]
+    active = next((a for a in adapter_list
+                   if str(a.get("Status", "")).lower() == "up"), {})
+    return {
+        "conexao": classify_connection(adapter_list) if adapter_list else "Desconhecida",
+        "adaptador": cfg.get("InterfaceAlias") or active.get("Name"),
+        "descricao": active.get("InterfaceDescription"),
+        "ip_local": first(cfg.get("IPv4Address")),
+        "gateway": first(cfg.get("IPv4DefaultGateway")),
+        "dns": [str(d) for d in dns if d],
+        "velocidade_link": active.get("LinkSpeed") or cfg.get("LinkSpeed"),
+    }
+
+
+def network_info() -> dict:
+    """Diagnóstico de rede somente leitura (Windows)."""
+    if not IS_WINDOWS:
+        return {"conexao": "Desconhecida", "adaptador": None, "descricao": None,
+                "ip_local": None, "gateway": None, "dns": [],
+                "velocidade_link": None,
+                "aviso": "Diagnóstico de rede completo só roda no Windows."}
+    raw = powershell_json(
+        "$c=Get-NetIPConfiguration | Where-Object {$_.IPv4DefaultGateway} | Select-Object -First 1;"
+        "[pscustomobject]@{InterfaceAlias=$c.InterfaceAlias;"
+        "IPv4Address=@($c.IPv4Address.IPAddress);"
+        "IPv4DefaultGateway=@($c.IPv4DefaultGateway.NextHop);"
+        "DNSServer=@($c.DNSServer.ServerAddresses)} | ConvertTo-Json -Depth 4")
+    adapters = powershell_json(
+        "Get-NetAdapter -Physical | Select-Object Name,InterfaceDescription,Status,MediaType,LinkSpeed "
+        "| ConvertTo-Json")
+    return normalize_network_info(raw, adapters)
+
+
+# ---------------------------------------------------------------------------
+# Área de input lag (monitor/mouse/Reflex; rede fica na página Rede)
+# ---------------------------------------------------------------------------
 
 
 def input_lag_recommendations(hz: int | None, mouse_speed: Any,
@@ -671,7 +860,6 @@ def input_lag_recommendations(hz: int | None, mouse_speed: Any,
         "CS2: NVIDIA Reflex em 'Ativado' e depois teste 'Ativado + Boost' no benchmark.",
         "CS2: V-Sync desligado; se usar G-Sync, teste com cap de FPS um pouco abaixo do Hz.",
         "Mouse: polling rate de 1000 Hz (ou mais, se o sensor aguentar sem instabilidade).",
-        "Rede: cabo > Wi-Fi. Jitter alto no ping do gateway indica problema local.",
         "Meça frametime/1% low (CapFrameX/PresentMon), não só FPS médio.",
     ]
     return recs
@@ -682,14 +870,12 @@ def input_lag_report() -> dict:
     mouse = reg_read(RegValue("HKCU", r"Control Panel\Mouse", "MouseSpeed", None, "SZ"))
     dvr = reg_read(RegValue("HKCU", r"System\GameConfigStore", "GameDVR_Enabled", None))
     return {
-        "conexao": detect_connection(),
         "monitor_hz": hz,
         "ms_por_quadro_no_hz_atual": round(1000 / hz, 2) if hz else None,
         "aceleracao_mouse_windows": mouse,
         "game_dvr": dvr,
         "plano_energia_ativo": parse_active_power_scheme(
             run(["powercfg", "/getactivescheme"])) if IS_WINDOWS else None,
-        "ping_1_1_1_1": ping_stats("1.1.1.1", 10),
         "recomendacoes": input_lag_recommendations(hz, mouse, dvr),
         "nao_fazemos": [
             "alterar/injetar no processo do CS2",
@@ -840,6 +1026,205 @@ def power_plan_is_active() -> bool:
     if not IS_WINDOWS:
         return False
     return is_ultimate_performance_output(run(["powercfg", "/getactivescheme"]))
+
+
+# ---------------------------------------------------------------------------
+# Página inicial: informações do PC + checklist de otimização (✓/✗/?)
+# ---------------------------------------------------------------------------
+
+def monitor_modes() -> dict:
+    """Resolução/Hz atuais e maior Hz detectado nessa resolução (Windows)."""
+    result: dict[str, Any] = {"largura": None, "altura": None,
+                              "hz_atual": monitor_refresh_hz(), "hz_maximo": None}
+    if not IS_WINDOWS:
+        return result
+    try:
+        import ctypes
+
+        class DEVMODE(ctypes.Structure):
+            _fields_ = [("dmDeviceName", ctypes.c_wchar * 32),
+                        ("dmSpecVersion", ctypes.c_ushort),
+                        ("dmDriverVersion", ctypes.c_ushort),
+                        ("dmSize", ctypes.c_ushort),
+                        ("dmDriverExtra", ctypes.c_ushort),
+                        ("dmFields", ctypes.c_ulong),
+                        ("dmPositionX", ctypes.c_long),
+                        ("dmPositionY", ctypes.c_long),
+                        ("dmDisplayOrientation", ctypes.c_ulong),
+                        ("dmDisplayFixedOutput", ctypes.c_ulong),
+                        ("dmColor", ctypes.c_short),
+                        ("dmDuplex", ctypes.c_short),
+                        ("dmYResolution", ctypes.c_short),
+                        ("dmTTOption", ctypes.c_short),
+                        ("dmCollate", ctypes.c_short),
+                        ("dmFormName", ctypes.c_wchar * 32),
+                        ("dmLogPixels", ctypes.c_ushort),
+                        ("dmBitsPerPel", ctypes.c_ulong),
+                        ("dmPelsWidth", ctypes.c_ulong),
+                        ("dmPelsHeight", ctypes.c_ulong),
+                        ("dmDisplayFlags", ctypes.c_ulong),
+                        ("dmDisplayFrequency", ctypes.c_ulong)]
+
+        dm = DEVMODE()
+        dm.dmSize = ctypes.sizeof(DEVMODE)
+        if ctypes.windll.user32.EnumDisplaySettingsW(None, -1, ctypes.byref(dm)):
+            result.update(largura=int(dm.dmPelsWidth) or None,
+                          altura=int(dm.dmPelsHeight) or None,
+                          hz_atual=int(dm.dmDisplayFrequency) or result["hz_atual"])
+        best = result["hz_atual"] or 0
+        index = 0
+        while True:
+            mode = DEVMODE()
+            mode.dmSize = ctypes.sizeof(DEVMODE)
+            if not ctypes.windll.user32.EnumDisplaySettingsW(
+                    None, index, ctypes.byref(mode)):
+                break
+            index += 1
+            if (result["largura"] and mode.dmPelsWidth == result["largura"]
+                    and mode.dmPelsHeight == result["altura"]):
+                best = max(best, int(mode.dmDisplayFrequency))
+        result["hz_maximo"] = best or None
+    except Exception:
+        pass
+    return result
+
+
+def normalize_pc_info(raw: Any, monitor: dict | None = None,
+                      conexao: str | None = None,
+                      cs2_encontrado: bool | None = None) -> dict:
+    """Normaliza hardware (PowerShell) para a página inicial. Só leitura."""
+    hw = raw if isinstance(raw, dict) else {}
+    cpu = hw.get("cpu") if isinstance(hw.get("cpu"), dict) else {}
+    gpus = hw.get("gpu") if isinstance(hw.get("gpu"), list) else (
+        [hw.get("gpu")] if isinstance(hw.get("gpu"), dict) else [])
+    gpu = next((g for g in gpus if isinstance(g, dict) and g.get("Name")), {})
+    sticks = hw.get("ram") if isinstance(hw.get("ram"), list) else (
+        [hw.get("ram")] if isinstance(hw.get("ram"), dict) else [])
+    sticks = [s for s in sticks if isinstance(s, dict)]
+    os_info = hw.get("os") if isinstance(hw.get("os"), dict) else {}
+    board = hw.get("board") if isinstance(hw.get("board"), dict) else {}
+    monitor = monitor or {}
+
+    def _int(value: Any) -> int | None:
+        try:
+            return int(value) or None
+        except (TypeError, ValueError):
+            return None
+
+    total_bytes = sum(_int(s.get("Capacity")) or 0 for s in sticks)
+    speeds = [_int(s.get("ConfiguredClockSpeed")) for s in sticks]
+    nominal = [_int(s.get("Speed")) for s in sticks]
+    return {
+        "cpu": cpu.get("Name"),
+        "cpu_nucleos": _int(cpu.get("NumberOfCores")),
+        "cpu_threads": _int(cpu.get("NumberOfLogicalProcessors")),
+        "gpu": gpu.get("Name"),
+        "gpu_driver": gpu.get("DriverVersion"),
+        "ram_total_gb": round(total_bytes / (1024 ** 3)) if total_bytes else None,
+        "ram_velocidade_mhz": min([s for s in speeds if s], default=None),
+        "ram_nominal_mhz": min([s for s in nominal if s], default=None),
+        "placa_mae": " ".join(str(x) for x in
+                              (board.get("Manufacturer"), board.get("Product")) if x) or None,
+        "windows": os_info.get("Caption"),
+        "windows_build": os_info.get("BuildNumber"),
+        "monitor_largura": monitor.get("largura"),
+        "monitor_altura": monitor.get("altura"),
+        "monitor_hz": monitor.get("hz_atual"),
+        "monitor_hz_maximo": monitor.get("hz_maximo"),
+        "conexao": conexao,
+        "cs2_encontrado": cs2_encontrado,
+    }
+
+
+def pc_info() -> dict:
+    if not IS_WINDOWS:
+        return normalize_pc_info({}, monitor_modes(),
+                                 "Desconhecida", False)
+    raw = powershell_json(
+        "$cpu=Get-CimInstance Win32_Processor | Select-Object -First 1 Name,NumberOfCores,NumberOfLogicalProcessors;"
+        "$gpu=Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion;"
+        "$ram=Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity,Speed,ConfiguredClockSpeed;"
+        "$os=Get-CimInstance Win32_OperatingSystem | Select-Object Caption,BuildNumber;"
+        "$board=Get-CimInstance Win32_BaseBoard | Select-Object Manufacturer,Product;"
+        "[pscustomobject]@{cpu=$cpu;gpu=$gpu;ram=$ram;os=$os;board=$board} | ConvertTo-Json -Depth 4")
+    return normalize_pc_info(raw, monitor_modes(), detect_connection(),
+                             bool(find_cs2()))
+
+
+def _check_status(value: bool | None) -> str:
+    return "ok" if value is True else ("off" if value is False else "unknown")
+
+
+def build_checklist(tweak_states: dict[str, bool | None],
+                    power_active: bool | None, info: dict) -> list[dict]:
+    """Checklist ✓/✗/? da página inicial a partir do estado real detectado.
+
+    `tweak_states`: id -> True (otimizado) / False / None (não detectável).
+    Itens informativos (RAM/XMP, Hz máximo, cabo) usam `info`; sem dado
+    confiável, o status é "unknown" (?) — nunca chute.
+    """
+    items: list[dict] = []
+
+    def add(item_id: str, title: str, page: str, value: bool | None,
+            detail: str = "") -> None:
+        items.append({"id": item_id, "titulo": title, "pagina": page,
+                      "status": _check_status(value), "detalhe": detail})
+
+    for tweak in all_tweaks():
+        add(tweak.id, tweak.title, TWEAK_CATEGORY.get(tweak.id, "Windows"),
+            tweak_states.get(tweak.id))
+    add("power_plan", "Plano de energia: Desempenho Máximo", "Windows",
+        power_active)
+
+    ram_speed, ram_nominal = info.get("ram_velocidade_mhz"), info.get("ram_nominal_mhz")
+    if ram_speed and ram_nominal:
+        add("ram_xmp", "RAM na velocidade nominal (XMP/DOCP)", "Visão geral",
+            ram_speed >= ram_nominal - 1,
+            f"{ram_speed} MHz de {ram_nominal} MHz nominais")
+    else:
+        add("ram_xmp", "RAM na velocidade nominal (XMP/DOCP)", "Visão geral", None,
+            "velocidade da RAM não detectada")
+
+    hz, hz_max = info.get("monitor_hz"), info.get("monitor_hz_maximo")
+    if hz and hz_max:
+        add("monitor_hz_max", "Monitor no Hz máximo detectado", "Input Lag",
+            hz >= hz_max, f"{hz} Hz de {hz_max} Hz")
+    else:
+        add("monitor_hz_max", "Monitor no Hz máximo detectado", "Input Lag", None,
+            "Hz do monitor não detectado")
+
+    conexao = str(info.get("conexao") or "")
+    if conexao.startswith("Cabo"):
+        add("conexao_cabo", "Conexão por cabo (Ethernet)", "Rede", True, conexao)
+    elif conexao.startswith("Wi-Fi"):
+        add("conexao_cabo", "Conexão por cabo (Ethernet)", "Rede", False,
+            "Wi-Fi — cabo tende a ter menos jitter")
+    else:
+        add("conexao_cabo", "Conexão por cabo (Ethernet)", "Rede", None,
+            "tipo de conexão não detectado")
+    return items
+
+
+def checklist_summary(items: list[dict]) -> dict:
+    """Resumo 'X de Y otimizações ativas' (itens ? ficam fora da conta)."""
+    known = [i for i in items if i["status"] in ("ok", "off")]
+    active = sum(1 for i in known if i["status"] == "ok")
+    return {"ativas": active, "total": len(known),
+            "desconhecidas": len(items) - len(known),
+            "fracao": (active / len(known)) if known else 0.0}
+
+
+def home_data() -> tuple[dict, list[dict]]:
+    """Dados da página inicial: infos do PC + checklist pelo estado real."""
+    info = pc_info()
+    if IS_WINDOWS:
+        states: dict[str, bool | None] = {
+            t.id: tweak_is_active(t) for t in all_tweaks()}
+        power: bool | None = power_plan_is_active()
+    else:
+        states = {t.id: None for t in all_tweaks()}
+        power = None
+    return info, build_checklist(states, power, info)
 
 
 def set_tweak(tweak_id: str, enabled: bool) -> list[str]:
@@ -1071,7 +1456,7 @@ def launch_gui() -> None:
         if active:
             canvas.create_rectangle(0, 8, 3, h - 8, fill=ACCENT, outline="")
         icons = {"Visão geral": "◉", "Windows": "▦", "Registro": "⌘",
-                 "Mouse": "◎", "CS2": "🎯", "Input Lag": "⏱",
+                 "Mouse": "◎", "CS2": "🎯", "Rede": "🌐", "Input Lag": "⏱",
                  "Administrador": "🔒"}
         canvas.create_text(16, h // 2, text=icons.get(name, "•"), anchor="w",
                            fill=ACCENT if active else MUTED,
@@ -1094,6 +1479,48 @@ def launch_gui() -> None:
         canvas.bind("<Leave>", lambda _e, c=canvas, n=name: (
             setattr(c, "_hover", False),
             draw_nav(c, n, active=pages[n].winfo_ismapped(), hover=False)))
+
+    def scrollable_page(name: str) -> tk.Frame:
+        """Página com rolagem vertical (conteúdo mais alto que a janela)."""
+        outer = make_page(name)
+        canvas = tk.Canvas(outer, bg=BG, highlightthickness=0)
+        scrollbar = tk.Scrollbar(outer, orient="vertical",
+                                 command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(canvas, bg=BG)
+        window = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda _e: canvas.configure(
+            scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(
+            window, width=e.width))
+        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(
+            int(-e.delta / 120), "units") if pages[name].winfo_ismapped()
+            else None)
+        return inner
+
+    def run_async(fn, done) -> None:
+        """Roda fn() em thread (UI não trava) e chama done(resultado)."""
+        import queue as queue_module
+        results: queue_module.Queue = queue_module.Queue()
+
+        def worker() -> None:
+            try:
+                results.put((True, fn()))
+            except Exception as exc:  # mostrar sem quebrar a GUI
+                results.put((False, exc))
+
+        def poll() -> None:
+            try:
+                ok, value = results.get_nowait()
+            except queue_module.Empty:
+                root.after(120, poll)
+                return
+            done(value if ok else f"Erro: {value}")
+
+        threading.Thread(target=worker, daemon=True).start()
+        root.after(120, poll)
 
     def add_output(frame: tk.Frame, key: str, height: int = 9) -> None:
         out = scrolledtext.ScrolledText(
@@ -1251,31 +1678,104 @@ def launch_gui() -> None:
             toggles["power_plan"].set_state(power_plan_is_active(),
                                             animate=False)
 
-    # ---- Visão geral ----
-    frame = make_page("Visão geral")
+    # ---- Visão geral: infos do PC + checklist ✓/✗/? ----
+    frame = scrollable_page("Visão geral")
     tk.Label(frame, text="Visão geral", font=("Segoe UI", 15, "bold"),
-             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 8))
-    info_label = tk.Label(frame, text="Clique em atualizar para ler conexão e monitor.",
-                          font=("Segoe UI", 12), fg=FG, bg=BG, justify="left")
-    info_label.pack(anchor="w", padx=10, pady=8)
+             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+    summary_label = tk.Label(frame, text="Lendo informações do PC…",
+                             font=("Segoe UI", 11, "bold"), fg=FG, bg=BG)
+    summary_label.pack(anchor="w", padx=6, pady=(2, 4))
+    progress = tk.Canvas(frame, height=14, bg=BG, highlightthickness=0)
+    progress.pack(fill="x", padx=6, pady=(0, 8))
+    progress_state = {"fracao": 0.0}
 
-    def refresh_overview() -> None:
-        info = overview_info()
-        hz = info["monitor_hz_atual"]
+    def draw_progress(_event=None) -> None:
+        progress.delete("all")
+        w = progress.winfo_width()
+        if w < 40:
+            return
+        progress.create_rectangle(0, 2, w, 12, fill=OFF, outline="")
+        fill_w = int(w * max(0.0, min(1.0, progress_state["fracao"])))
+        if fill_w:
+            progress.create_rectangle(0, 2, fill_w, 12, fill=ACCENT, outline="")
+
+    progress.bind("<Configure>", draw_progress)
+    info_label = tk.Label(frame, text="", font=("Segoe UI", 10), fg=FG, bg=BG,
+                          justify="left")
+    info_label.pack(anchor="w", padx=10, pady=4)
+    tk.Label(frame, text="Checklist de otimização (clique para ir à página)",
+             font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
+                 anchor="w", padx=6, pady=(10, 4))
+    checklist_box = tk.Frame(frame, bg=BG)
+    checklist_box.pack(fill="x", padx=2)
+
+    def render_home(data) -> None:
+        if isinstance(data, str):  # erro vindo do run_async
+            summary_label.config(text=data)
+            return
+        info, items = data
+        summary = checklist_summary(items)
+        progress_state["fracao"] = summary["fracao"]
+        draw_progress()
+        extra = (f" · {summary['desconhecidas']} não detectável(is)"
+                 if summary["desconhecidas"] else "")
+        summary_label.config(
+            text=f"{summary['ativas']} de {summary['total']} otimizações ativas{extra}")
+
+        def show(value, suffix=""):
+            return f"{value}{suffix}" if value not in (None, "") else "?"
+
+        res = (f"{info['monitor_largura']}×{info['monitor_altura']}"
+               if info.get("monitor_largura") else "?")
+        hz = info.get("monitor_hz")
         info_label.config(text=(
-            f"🌐  Conexão atual: {info['conexao']}\n"
-            f"🖥️  Monitor: {hz if hz else '?'} Hz"
-            + (f"   ({info['ms_por_quadro']} ms por quadro)" if hz else "")
-            + f"\n🎮  CS2 encontrado neste PC: "
-              f"{'sim' if info['cs2_encontrado'] else 'não'}"))
-        log_event("VISAO_GERAL", str(info))
+            f"🧠  CPU: {show(info.get('cpu'))}"
+            f"  ({show(info.get('cpu_nucleos'))} núcleos / "
+            f"{show(info.get('cpu_threads'))} threads)\n"
+            f"🎮  GPU: {show(info.get('gpu'))}  ·  driver {show(info.get('gpu_driver'))}\n"
+            f"💾  RAM: {show(info.get('ram_total_gb'), ' GB')} a "
+            f"{show(info.get('ram_velocidade_mhz'), ' MHz')}"
+            f" (nominal {show(info.get('ram_nominal_mhz'), ' MHz')})\n"
+            f"🧩  Placa-mãe: {show(info.get('placa_mae'))}\n"
+            f"🪟  Windows: {show(info.get('windows'))} "
+            f"(build {show(info.get('windows_build'))})\n"
+            f"🖥️  Monitor: {res} @ {show(hz, ' Hz')}"
+            + (f"  ({1000 / hz:.2f} ms/quadro)" if hz else "") + "\n"
+            f"🌐  Conexão: {show(info.get('conexao'))}   ·   "
+            f"CS2 encontrado: {'sim' if info.get('cs2_encontrado') else 'não'}"))
+        for child in checklist_box.winfo_children():
+            child.destroy()
+        symbols = {"ok": ("✓", "#2ee66b"), "off": ("✗", ACCENT),
+                   "unknown": ("?", MUTED)}
+        for item in items:
+            symbol, color = symbols[item["status"]]
+            row = tk.Canvas(checklist_box, height=34, bg=CARD,
+                            highlightthickness=1, highlightbackground=CARD_EDGE,
+                            cursor="hand2")
+            row.pack(fill="x", padx=4, pady=2)
+            row.create_text(16, 17, text=symbol, fill=color,
+                            font=("Segoe UI", 13, "bold"))
+            row.create_text(38, 17, anchor="w", text=item["titulo"], fill=FG,
+                            font=("Segoe UI", 9, "bold"))
+            if item["detalhe"]:
+                row.create_text(760, 17, anchor="e", text=item["detalhe"],
+                                fill=MUTED, font=("Segoe UI", 8))
+            row.bind("<Button-1>",
+                     lambda _e, p=item["pagina"]: select_page(p))
+        log_event("VISAO_GERAL", f"checklist={summary}")
+
+    def refresh_home() -> None:
+        summary_label.config(text="Lendo informações do PC…")
+        run_async(home_data, render_home)
 
     bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
-    btn(bar, "Atualizar informações", refresh_overview, primary=True)
+    btn(bar, "Atualizar informações", refresh_home, primary=True)
     btn(bar, "Diagnóstico completo do PC", lambda: (
         log_event("DIAGNOSTICO", "scan_system"),
-        show("geral", json.dumps(scan_system(), indent=2, ensure_ascii=False))))
-    add_output(frame, "geral", height=14)
+        run_async(lambda: json.dumps(scan_system(), indent=2,
+                                     ensure_ascii=False),
+                  lambda text: show("geral", text))))
+    add_output(frame, "geral", height=10)
 
     # ---- Windows (+ plano de energia como toggle) ----
     ids_windows = category_page("Windows", "windows")
@@ -1333,12 +1833,118 @@ def launch_gui() -> None:
             log_event("AUTOEXEC", "write_autoexec"),
             show("cs2", write_autoexec()))))
 
+    # ---- Rede: diagnóstico, ping/jitter/perda, MTU + tweak de rede ----
+    frame = scrollable_page("Rede")
+    tk.Label(frame, text="Rede", font=("Segoe UI", 15, "bold"),
+             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+    tk.Label(frame, text="Diagnóstico da internet somente leitura: conexão, "
+                         "latência, jitter, perda de pacotes e MTU. "
+                         "Cabo tende a ter menos jitter que Wi-Fi. "
+                         "Nenhum teste altera sua rede.",
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
+             justify="left").pack(anchor="w", padx=6, pady=(0, 6))
+    net_label = tk.Label(frame, text="Clique em 'Diagnóstico de rede' para ler "
+                                     "adaptador, IP, gateway e DNS.",
+                         font=("Segoe UI", 10), fg=FG, bg=BG, justify="left")
+    net_label.pack(anchor="w", padx=10, pady=4)
+    target_box = tk.Frame(frame, bg=BG)
+    target_box.pack(anchor="w", padx=2, pady=4)
+    tk.Label(target_box, text="Alvo do ping/MTU:", font=("Segoe UI", 9, "bold"),
+             fg=FG, bg=BG).pack(side="left", padx=4)
+    target_entry = tk.Entry(target_box, width=22, bg=CARD, fg=FG,
+                            insertbackground=ACCENT, relief="flat",
+                            font=("Segoe UI", 10))
+    target_entry.insert(0, "1.1.1.1")
+    target_entry.pack(side="left", padx=4, ipady=4)
+    tk.Label(target_box, text="(gateway, 1.1.1.1, 8.8.8.8…)",
+             font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(side="left", padx=4)
+
+    def format_ping(stats: dict) -> str:
+        if isinstance(stats, str):
+            return stats
+        lines = [f"Ping {stats['host']} — {stats['respostas']}/{stats['enviados']} "
+                 f"respostas · perda {stats['perda_pct']}%"]
+        if stats.get("respostas"):
+            lines.append(f"Latência mín/média/máx: {stats['min_ms']} / "
+                         f"{stats['media_ms']} / {stats['max_ms']} ms · "
+                         f"jitter {stats['jitter_ms']} ms")
+        lines += stats.get("interpretacao", [])
+        return "\n".join(lines)
+
+    def do_network_info() -> None:
+        def done(info) -> None:
+            if isinstance(info, str):
+                show("rede", info)
+                return
+            net_label.config(text=(
+                f"🌐  Conexão: {info.get('conexao') or '?'}\n"
+                f"🔌  Adaptador: {info.get('adaptador') or '?'}"
+                + (f" ({info['descricao']})" if info.get("descricao") else "")
+                + f"\n🏠  IP local: {info.get('ip_local') or '?'}   ·   "
+                  f"Gateway: {info.get('gateway') or '?'}\n"
+                f"🧭  DNS: {', '.join(info.get('dns') or []) or '?'}\n"
+                f"⚡  Velocidade do link: {info.get('velocidade_link') or '?'}"))
+            if info.get("gateway"):
+                target_entry.delete(0, "end")
+                target_entry.insert(0, str(info["gateway"]))
+            log_event("REDE_DIAGNOSTICO", str(info))
+            show("rede", json.dumps(info, indent=2, ensure_ascii=False))
+
+        status.config(text="Lendo diagnóstico de rede…")
+        run_async(network_info, done)
+
+    def do_ping(host: str) -> None:
+        status.config(text=f"Pingando {host} (20 amostras)…")
+        run_async(lambda: ping_test(host, 20),
+                  lambda stats: (log_event("REDE_PING", str(stats)),
+                                 show("rede", format_ping(stats))))
+
+    def do_mtu() -> None:
+        host = target_entry.get().strip() or "1.1.1.1"
+        status.config(text=f"Medindo MTU até {host} (só diagnóstico)…")
+
+        def done(result) -> None:
+            if isinstance(result, str):
+                show("rede", result)
+                return
+            log_event("REDE_MTU", str(result))
+            show("rede", "\n".join(result.get("interpretacao", [])))
+
+        run_async(lambda: mtu_test(host), done)
+
+    bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
+    btn(bar, "Diagnóstico de rede", do_network_info, primary=True)
+    btn(bar, "Ping no alvo (20x)",
+        lambda: do_ping(target_entry.get().strip() or "1.1.1.1"))
+    btn(bar, "Ping 1.1.1.1", lambda: do_ping("1.1.1.1"))
+    btn(bar, "Ping 8.8.8.8", lambda: do_ping("8.8.8.8"))
+    btn(bar, "Teste de MTU (diagnóstico)", do_mtu)
+    add_output(frame, "rede", height=11)
+    tk.Label(frame, text="Modificação de rede (experimental)",
+             font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
+                 anchor="w", padx=6, pady=(8, 2))
+    ids_rede = []
+    for tweak in all_tweaks():
+        if TWEAK_CATEGORY.get(tweak.id) == "Rede":
+            ids_rede.append(tweak.id)
+            tweak_card(frame, tweak, "rede")
+    bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
+    btn(bar, "Simular selecionados (ON)",
+        lambda: show("rede", "\n".join(apply_tweaks(
+            {i for i in ids_rede if toggles[i].state}, dry_run=True,
+            include_power_plan=False))))
+    btn(bar, "Reverter tudo (backup)", lambda: (
+        messagebox.askyesno(APP_NAME, "Reverter todas as alterações "
+                                      "usando o backup?")
+        and (show("rede", "\n".join(restore_all())), refresh_toggles(),
+             refresh_admin_log())))
+
     # ---- Input Lag ----
     frame = make_page("Input Lag")
     tk.Label(frame, text="Input Lag", font=("Segoe UI", 15, "bold"),
              fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
-    tk.Label(frame, text="Medição e recomendações. Conexão e Hz do monitor "
-                         "ficam como informação na Visão geral.",
+    tk.Label(frame, text="Monitor, mouse e Reflex. Diagnóstico de rede "
+                         "(ping, jitter, MTU) fica na página Rede.",
              font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
              justify="left").pack(anchor="w", padx=6, pady=(0, 6))
     bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
@@ -1472,14 +2078,14 @@ def launch_gui() -> None:
     show_lock()
 
     for name in ("Visão geral", "Windows", "Registro", "Mouse", "CS2",
-                 "Input Lag", "Administrador"):
+                 "Rede", "Input Lag", "Administrador"):
         add_nav(name)
     tk.Label(sidebar, text="Sem tocar no processo\ndo CS2 · sem desativar\nantivírus",
              font=("Segoe UI", 8), fg=MUTED, bg=SIDEBAR,
              justify="left").pack(side="bottom", anchor="w", padx=16, pady=14)
 
     select_page("Visão geral")
-    root.after(300, refresh_overview)
+    root.after(300, refresh_home)
     log_event("APP_ABERTO", f"versao={VERSION}")
     root.mainloop()
 
@@ -1503,6 +2109,12 @@ def main() -> int:
                         help="mostra o log de comandos executados")
     parser.add_argument("--input-lag", action="store_true",
                         help="relatório de input lag (medição + recomendações)")
+    parser.add_argument("--rede", action="store_true",
+                        help="diagnóstico de rede + ping (somente leitura)")
+    parser.add_argument("--mtu", action="store_true",
+                        help="mede o MTU do caminho (diagnóstico, não altera nada)")
+    parser.add_argument("--checklist", action="store_true",
+                        help="infos do PC + checklist de otimização (✓/✗/?)")
     args = parser.parse_args()
 
     if args.version:
@@ -1524,6 +2136,16 @@ def main() -> int:
         print(read_admin_log())
     elif args.input_lag:
         print(json.dumps(input_lag_report(), indent=2, ensure_ascii=False))
+    elif args.rede:
+        print(json.dumps({"rede": network_info(),
+                          "ping_1_1_1_1": ping_test("1.1.1.1", 20)},
+                         indent=2, ensure_ascii=False))
+    elif args.mtu:
+        print(json.dumps(mtu_test(), indent=2, ensure_ascii=False))
+    elif args.checklist:
+        info, items = home_data()
+        print(json.dumps({"pc": info, "resumo": checklist_summary(items),
+                          "checklist": items}, indent=2, ensure_ascii=False))
     elif args.cleanup_preview:
         print(cleanup_temp(dry_run=True))
     elif IS_WINDOWS:

@@ -256,3 +256,32 @@ novo e a troca acontece **no lugar** (o executável atual é substituído,
 mantendo o nome antigo no disco, com `.bak` de segurança) — funciona,
 mas para ficar com o nome novo basta baixar o `GSBoost.exe` da release
 uma vez. Daí em diante, atualizações seguem automáticas.
+
+### Página Rede e página inicial com checklist (v0.5)
+
+- **Nova página Rede** na sidebar, separando as funções de rede:
+  - *Diagnóstico da internet* (somente leitura): tipo de conexão
+    (cabo/Wi-Fi), adaptador, IP local, gateway, DNS e velocidade do link.
+  - *Teste de ping sob demanda* (20 amostras, em thread, comandos
+    ocultos): alvo editável (o diagnóstico preenche o gateway) e botões
+    rápidos para 1.1.1.1 e 8.8.8.8, com latência mín/média/máx,
+    **jitter** (variação média entre respostas seguidas), **perda de
+    pacotes %** e interpretação simples (ex.: jitter alto = instabilidade).
+  - *Teste de MTU* (somente diagnóstico): busca binária do maior payload
+    sem fragmentação (`ping -f -l`) e MTU recomendado (payload + 28).
+    **O app não altera o MTU** — mexer nisso só com teste A/B e reversão.
+  - O tweak experimental NetworkThrottlingIndex/SystemResponsiveness
+    mudou da página Registro para a página Rede; a página Input Lag
+    ficou focada em monitor, mouse e Reflex (sem ping/rede).
+  - Resultados registrados no log do Administrador.
+  - CLI: `--rede` (diagnóstico + ping) e `--mtu`.
+- **Página inicial (Visão geral) só com informações do PC + checklist**:
+  CPU, GPU/driver, RAM total e velocidade real, placa-mãe, Windows,
+  monitor (resolução/Hz), conexão e CS2 encontrado — tudo somente
+  leitura. Ao lado de cada função, **✓ verde** se já está otimizada,
+  **✗ vermelho** se não está (estado real detectado, o mesmo dos
+  toggles) ou **?** quando não dá para detectar (sem chute). Itens
+  informativos incluídos: RAM na velocidade nominal (XMP/DOCP), monitor
+  no Hz máximo detectado e conexão por cabo. No topo, o resumo
+  **"X de Y otimizações ativas"** com barra de progresso; clicar num
+  item leva à página correspondente. CLI: `--checklist`.
