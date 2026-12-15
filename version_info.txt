@@ -17,7 +17,7 @@ VSVersionInfo(
       StringTable(
         '041604b0',
         [StringStruct('CompanyName', 'GS Boost'),
-         StringStruct('FileDescription', 'GS Boost - otimizador transparente e reversivel para CS2'),
+         StringStruct('FileDescription', 'GS Boost - otimizador de PC transparente e reversivel'),
          StringStruct('FileVersion', '0.5.2'),
          StringStruct('InternalName', 'GSBoost'),
          StringStruct('LegalCopyright', 'GS Boost'),

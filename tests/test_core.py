@@ -4,11 +4,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gabriel_boost import (  # noqa: E402
-    autoexec_content,
-    cs2_candidates,
     merge_backup,
     parse_active_power_scheme,
-    parse_libraryfolders,
 )
 
 
@@ -21,26 +18,9 @@ def test_parse_power_scheme_empty():
     assert parse_active_power_scheme("") is None
 
 
-def test_parse_libraryfolders():
-    vdf = '"libraryfolders" { "0" { "path" "C:\\\\Program Files (x86)\\\\Steam" } ' \
-          '"1" { "path" "D:\\\\SteamLibrary" } }'
-    assert parse_libraryfolders(vdf) == [
-        "C:\\Program Files (x86)\\Steam", "D:\\SteamLibrary"]
-
-
-def test_cs2_candidates_dedup():
-    cands = cs2_candidates("C:\\Steam", ["C:\\Steam", "D:\\Lib"])
-    assert len(cands) == 2
-    assert str(cands[0]).endswith("cs2.exe")
-
-
 def test_merge_backup_preserves_original():
     merged = merge_backup({"a": 1}, {"a": 99, "b": 2})
     assert merged == {"a": 1, "b": 2}
-
-
-def test_autoexec_has_fps_max():
-    assert 'fps_max "0"' in autoexec_content()
 
 
 def test_parse_ping_times_pt():
@@ -75,7 +55,7 @@ def test_classify_connection_cabo():
 def test_todas_categorias_conhecidas():
     from gabriel_boost import STATIC_TWEAKS, TWEAK_CATEGORY
     for tweak in STATIC_TWEAKS:
-        assert TWEAK_CATEGORY[tweak.id] in {"Windows", "Registro", "Mouse", "CS2", "Rede"}
+        assert TWEAK_CATEGORY[tweak.id] in {"Windows", "Registro", "Mouse", "Jogos", "Rede"}
 
 
 def test_is_newer():
@@ -369,12 +349,12 @@ def test_normalize_pc_info():
            "board": {"Manufacturer": "ASUS", "Product": "B550M"}}
     info = normalize_pc_info(raw, {"largura": 1920, "altura": 1080,
                                    "hz_atual": 240, "hz_maximo": 240},
-                             "Cabo (Ethernet)", True)
+                             "Cabo (Ethernet)")
     assert info["cpu"] == "Ryzen 7 5700X" and info["gpu"] == "RTX 4060 Ti"
     assert info["ram_total_gb"] == 32
     assert info["ram_velocidade_mhz"] == 3200
     assert info["placa_mae"] == "ASUS B550M"
-    assert info["monitor_hz"] == 240 and info["cs2_encontrado"]
+    assert info["monitor_hz"] == 240 and info["conexao"] == "Cabo (Ethernet)"
 
 
 def test_build_checklist_ok_off_unknown():
@@ -573,7 +553,7 @@ def test_relatorio_input_lag_limpo():
 def test_input_lag_funcoes_sao_tweaks_existentes():
     import gabriel_boost as gb
     ids = {t.id for t in gb.STATIC_TWEAKS}
-    # dinâmico (fullscreen) depende do cs2.exe; os demais já existem
+    # dinâmico (fullscreen) depende do jogo escolhido; os demais já existem
     assert {"game_dvr_off", "mouse_accel_off",
             "usb_selective_suspend_off"} <= ids
     assert set(gb.INPUT_LAG_TWEAK_IDS) == {
@@ -590,7 +570,7 @@ def test_perfil_maxima_performance_composicao():
     import gabriel_boost as gb
     assert set(gb.MAX_PERFORMANCE_TWEAK_IDS) == {
         "game_mode", "game_dvr_off", "mouse_accel_off",
-        "gpu_preference_cs2", "fullscreen_opt_off",
+        "gpu_preference_jogo", "fullscreen_opt_off",
         "usb_selective_suspend_off"}
     # experimentais/placebo de registro NÃO entram no automático
     assert "hags" not in gb.MAX_PERFORMANCE_TWEAK_IDS
@@ -603,8 +583,8 @@ def test_perfil_maxima_performance_composicao():
     assert plan["ja_ativos"] == ["game_mode"]
     assert "game_dvr_off" in plan["aplicar"]
     assert "power_plan" in plan["aplicar"]  # Desempenho Máximo sempre
-    # CS2 não encontrado: itens dele ficam indisponíveis, sem travar
-    assert set(plan["indisponiveis"]) == {"gpu_preference_cs2",
+    # nenhum jogo escolhido: itens dele ficam indisponíveis, sem travar
+    assert set(plan["indisponiveis"]) == {"gpu_preference_jogo",
                                           "fullscreen_opt_off"}
 
 
@@ -679,7 +659,7 @@ def test_benchmark_stats_lows():
 def test_parse_benchmark_csv_presentmon_e_capframex():
     import gabriel_boost as gb
     presentmon = "Application,MsBetweenPresents\n" + "\n".join(
-        ["cs2.exe,2.5"] * 990 + ["cs2.exe,10.0"] * 10)
+        ["jogo.exe,2.5"] * 990 + ["jogo.exe,10.0"] * 10)
     stats = gb.parse_benchmark_csv(presentmon)
     assert stats["low_1"] == 100.0 and stats["quadros"] == 1000
     # CapFrameX com ponto e vírgula e decimal com vírgula
@@ -748,20 +728,19 @@ def test_avisos_visao_geral_gentis():
     import gabriel_boost as gb
     info = {"ram_velocidade_mhz": 2133, "ram_nominal_mhz": 3200,
             "monitor_hz": 60, "monitor_hz_maximo": 240,
-            "conexao": "Wi-Fi", "cs2_encontrado": False,
+            "conexao": "Wi-Fi",
             "gpu_driver_data": "20240115000000.000000-180"}
     notices = gb.build_home_notices(info, today=date(2026, 12, 15))
-    assert len(notices) == 5
+    assert len(notices) == 4
     assert all(n.startswith("Dica:") for n in notices)  # sem tom alarmante
     assert any("XMP/DOCP" in n for n in notices)
     assert any("240 Hz" in n for n in notices)
     assert any("cabo" in n for n in notices)
-    assert any("CS2" in n for n in notices)
     assert any("driver de vídeo" in n for n in notices)
     # tudo certo (driver recente): nenhum aviso
     ok_info = {"ram_velocidade_mhz": 3200, "ram_nominal_mhz": 3200,
                "monitor_hz": 240, "monitor_hz_maximo": 240,
-               "conexao": "Cabo (Ethernet)", "cs2_encontrado": True,
+               "conexao": "Cabo (Ethernet)",
                "gpu_driver_data": "2026-11-01"}
     assert gb.build_home_notices(ok_info, today=date(2026, 12, 15)) == []
     # sem dados detectados: sem chute, sem aviso
@@ -999,3 +978,54 @@ def test_mtu_stream_emite_cada_tamanho_e_cancela():
     cancel.set()
     result = gb.mtu_test("1.1.1.1", runner=runner, cancel_event=cancel)
     assert result["ok"] is False and result["cancelado"] is True
+
+
+def test_jogo_escolhido_tweaks_dinamicos(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    # sem jogo escolhido: nenhum tweak por aplicativo
+    assert gb.selected_game_exe() is None
+    assert gb.dynamic_tweaks() == []
+    exe = tmp_path / "MeuJogo.exe"
+    exe.write_bytes(b"MZ")
+    gb.save_selected_game_exe(str(exe))
+    assert gb.selected_game_exe() == exe
+    tweaks = {t.id: t for t in gb.dynamic_tweaks()}
+    assert set(tweaks) == {"gpu_preference_jogo", "fullscreen_opt_off"}
+    assert "MeuJogo.exe" in tweaks["gpu_preference_jogo"].title
+    assert gb.TWEAK_CATEGORY["gpu_preference_jogo"] == "Jogos"
+    assert gb.TWEAK_CATEGORY["fullscreen_opt_off"] == "Jogos"
+    # arquivo apagado: volta a nao ter jogo (sem travar)
+    exe.unlink()
+    assert gb.selected_game_exe() is None
+    assert gb.dynamic_tweaks() == []
+    # pagina Jogos existe; nenhuma pagina especifica de jogo
+    pages = gb.visible_pages({"ativa": True, "tipo": "admin"})
+    assert "Jogos" in pages
+
+
+def test_reinicializacao_pendente_acumula_e_limpa_apos_boot(
+        tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    boot = 1_700_000_000.0
+    assert gb.restart_pending_state(boot_time=boot) is None
+    gb.mark_restart_pending("hags", "HAGS", boot_time=boot)
+    gb.mark_restart_pending("usb_selective_suspend_off", "USB",
+                            boot_time=boot)
+    gb.mark_restart_pending("hags", "HAGS", boot_time=boot)  # sem duplicar
+    state = gb.restart_pending_state(boot_time=boot)
+    assert [t["id"] for t in state["tweaks"]] == [
+        "hags", "usb_selective_suspend_off"]
+    message = gb.restart_pending_message(state)
+    assert "Reinicialização pendente" in message and "2 ajuste(s)" in message
+    # mesmo boot: pendencia persiste entre aberturas
+    assert gb.restart_pending_state(boot_time=boot + 30) is not None
+    # boot novo (reiniciou): limpa sozinha
+    assert gb.restart_pending_state(boot_time=boot + 3600) is None
+    assert gb.restart_pending_state(boot_time=boot + 3600) is None
+    assert gb.restart_pending_message(None) == ""
+    # tweaks que exigem reinicio estao marcados como tal
+    reboot_ids = {t.id for t in gb.STATIC_TWEAKS if t.needs_reboot}
+    assert reboot_ids == {"hags", "usb_selective_suspend_off",
+                          "network_throttling_off"}

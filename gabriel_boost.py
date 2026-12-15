@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.2 — otimizador transparente e reversível para CS2/Windows.
+GS Boost 0.5.2 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
-- Nunca abre, lê ou injeta código no processo do CS2.
+- Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
 - Nunca desativa antivírus/Defender, Secure Boot, TPM ou anticheat.
 - Toda alteração guarda o valor anterior e pode ser revertida.
 - Tweaks duvidosos ficam desmarcados e rotulados como experimentais.
@@ -169,38 +169,12 @@ def parse_active_power_scheme(output: str) -> str | None:
     return m.group(0).lower() if m else None
 
 
-def parse_libraryfolders(vdf_text: str) -> list[str]:
-    """Extrai os caminhos das bibliotecas Steam de um libraryfolders.vdf."""
-    paths = re.findall(r'"path"\s+"([^"]+)"', vdf_text or "")
-    return [p.replace("\\\\", "\\") for p in paths]
-
-
-def cs2_candidates(steam_path: str | None, library_paths: list[str]) -> list[Path]:
-    roots = ([steam_path] if steam_path else []) + list(library_paths)
-    seen: list[Path] = []
-    for root in roots:
-        exe = (Path(root) / "steamapps" / "common" /
-               "Counter-Strike Global Offensive" / "game" / "bin" / "win64" / "cs2.exe")
-        if exe not in seen:
-            seen.append(exe)
-    return seen
-
-
 def merge_backup(existing: dict, new_entries: dict) -> dict:
     """Preserva o valor ORIGINAL: se já há backup de uma chave, não sobrescreve."""
     merged = dict(existing)
     for key, value in new_entries.items():
         merged.setdefault(key, value)
     return merged
-
-
-def autoexec_content() -> str:
-    return (
-        "// Gerado pelo GS Boost — edite à vontade.\n"
-        "// Sem limite de FPS (o limite, se quiser, fica no painel da NVIDIA/RTSS).\n"
-        'fps_max "0"\n'
-        'echo "GS Boost autoexec carregado"\n'
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -348,8 +322,8 @@ def scan_system() -> dict:
     info["tweaks_estado_atual"] = {
         t.id: {backup_key(v): reg_read(v) for v in t.values} for t in STATIC_TWEAKS
     }
-    cs2 = find_cs2()
-    info["cs2_exe"] = str(cs2) if cs2 else None
+    jogo = selected_game_exe()
+    info["jogo_exe"] = str(jogo) if jogo else None
     info["monitor_hz"] = monitor_refresh_hz()
     return info
 
@@ -393,48 +367,60 @@ def monitor_refresh_hz() -> int | None:
     return None
 
 
-def find_cs2() -> Path | None:
-    if not IS_WINDOWS:
+def selected_game_exe() -> Path | None:
+    """Executável de jogo/aplicativo escolhido pelo usuário (página Jogos).
+
+    Guardado em preferencias.json ("jogo_exe"); só vale se o arquivo
+    ainda existir. Sem escolha, os tweaks por aplicativo não aparecem.
+    """
+    raw = str(_load_preferences().get("jogo_exe") or "").strip()
+    if not raw:
         return None
-    steam_path = reg_read(RegValue("HKCU", r"Software\Valve\Steam", "SteamPath", None, "SZ"))
-    libraries: list[str] = []
-    if steam_path:
-        vdf = Path(steam_path) / "steamapps" / "libraryfolders.vdf"
-        if vdf.exists():
-            libraries = parse_libraryfolders(vdf.read_text(encoding="utf-8", errors="ignore"))
-    for exe in cs2_candidates(steam_path, libraries):
-        if exe.exists():
-            return exe
-    return None
+    exe = Path(raw)
+    return exe if exe.exists() else None
+
+
+def save_selected_game_exe(path: str) -> str:
+    """Salva (ou limpa, com vazio) o jogo escolhido. Retorna o caminho."""
+    data = _load_preferences()
+    cleaned = str(path or "").strip()
+    if cleaned:
+        data["jogo_exe"] = cleaned
+    else:
+        data.pop("jogo_exe", None)
+    _save_preferences(data)
+    return cleaned
 
 
 def dynamic_tweaks() -> list[Tweak]:
-    """Tweaks que dependem do caminho do cs2.exe."""
-    cs2 = find_cs2()
-    if not cs2:
+    """Tweaks por aplicativo, para o jogo escolhido na página Jogos."""
+    exe = selected_game_exe()
+    if not exe:
         return []
     return [
         Tweak(
-            id="gpu_preference_cs2",
-            title="CS2 sempre na GPU dedicada (alto desempenho)",
-            description="Define a preferência gráfica do Windows para o cs2.exe.",
+            id="gpu_preference_jogo",
+            title=f"{exe.name} sempre na GPU dedicada (alto desempenho)",
+            description="Define a preferência gráfica do Windows para "
+                        "este jogo/aplicativo usar a GPU dedicada.",
             evidence="média",
             default=True,
             values=(RegValue(
                 "HKCU",
                 r"Software\Microsoft\DirectX\UserGpuPreferences",
-                str(cs2), "GpuPreference=2;", "SZ"),),
+                str(exe), "GpuPreference=2;", "SZ"),),
         ),
         Tweak(
             id="fullscreen_opt_off",
-            title="Desativar otimizações de tela cheia (CS2)",
-            description="Clássico dos guias de CS; testes mostram efeito perto de zero. Só com benchmark A/B.",
+            title=f"Desativar otimizações de tela cheia ({exe.name})",
+            description="Clássico dos guias de otimização; testes mostram "
+                        "efeito perto de zero. Só com benchmark A/B.",
             evidence="experimental",
             default=False,
             values=(RegValue(
                 "HKCU",
                 r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers",
-                str(cs2), "~ DISABLEDXMAXIMIZEDWINDOWEDMODE", "SZ"),),
+                str(exe), "~ DISABLEDXMAXIMIZEDWINDOWEDMODE", "SZ"),),
         ),
     ]
 
@@ -520,6 +506,11 @@ def restore_all(dry_run: bool = False) -> list[str]:
     if not dry_run:
         for line in log:
             log_event("REVERTER", line)
+        if IS_WINDOWS:
+            for tweak in all_tweaks():
+                if tweak.needs_reboot and any(
+                        backup_key(v) in backup for v in tweak.values):
+                    mark_restart_pending(tweak.id, tweak.title)
     return log
 
 
@@ -569,24 +560,6 @@ def cleanup_temp(days: int = 7, dry_run: bool = True) -> str:
     return f"Removidos {removed} de {len(files)} arquivos temporários ({total_mb:.1f} MB)."
 
 
-def write_autoexec() -> str:
-    cs2 = find_cs2()
-    if not cs2:
-        return "CS2 não encontrado nas bibliotecas Steam deste PC."
-    cfg_dir = cs2.parents[2] / "csgo" / "cfg"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    target = cfg_dir / "autoexec.cfg"
-    if target.exists():
-        backup = target.with_suffix(".cfg.gabrielboost-backup")
-        if not backup.exists():
-            backup.write_text(target.read_text(encoding="utf-8", errors="ignore"),
-                              encoding="utf-8")
-        return (f"autoexec.cfg já existe — não sobrescrevi. Backup em {backup}. "
-                f"Adicione manualmente a linha: fps_max \"0\"")
-    target.write_text(autoexec_content(), encoding="utf-8")
-    return f"Criado {target}. Nas opções de inicialização do CS2, adicione: +exec autoexec"
-
-
 # ---------------------------------------------------------------------------
 # Visão geral: informações simples (conexão, monitor) — só leitura
 # ---------------------------------------------------------------------------
@@ -623,7 +596,6 @@ def overview_info() -> dict:
         "conexao": detect_connection(),
         "monitor_hz_atual": hz,
         "ms_por_quadro": round(1000 / hz, 2) if hz else None,
-        "cs2_encontrado": bool(find_cs2()),
     }
 
 
@@ -635,8 +607,8 @@ TWEAK_CATEGORY = {
     "hags": "Registro",
     "usb_selective_suspend_off": "Registro",
     "network_throttling_off": "Rede",
-    "gpu_preference_cs2": "CS2",
-    "fullscreen_opt_off": "Registro",
+    "gpu_preference_jogo": "Jogos",
+    "fullscreen_opt_off": "Jogos",
 }
 
 
@@ -1076,8 +1048,8 @@ def input_lag_recommendations(hz: int | None, mouse_speed: Any,
     if game_dvr not in (0, None):
         recs.append("Game DVR gravando em segundo plano: desligue.")
     recs += [
-        "CS2: NVIDIA Reflex em 'Ativado' e depois teste 'Ativado + Boost' no benchmark.",
-        "CS2: V-Sync desligado; se usar G-Sync, teste com cap de FPS um pouco abaixo do Hz.",
+        "No jogo: Reflex/low latency em 'Ativado' e depois teste o modo reforçado no benchmark.",
+        "No jogo: V-Sync desligado; se usar G-Sync/FreeSync, teste com cap de FPS um pouco abaixo do Hz.",
         "Mouse: polling rate de 1000 Hz (ou mais, se o sensor aguentar sem instabilidade).",
         "Meça frametime/1% low (CapFrameX/PresentMon), não só FPS médio.",
     ]
@@ -1104,7 +1076,7 @@ INPUT_LAG_EFFECTS = {
                     "menos fila e menos stutter no quadro.",
     "mouse_accel_off": "Mira 1:1 e previsível. Não muda a latência em ms, "
                        "mas tira a sensação de atraso na mira.",
-    "fullscreen_opt_off": "Apresentação direta do CS2, sem a camada extra "
+    "fullscreen_opt_off": "Apresentação direta do jogo, sem a camada extra "
                           "do Windows. Efeito pequeno: teste A/B.",
     "usb_selective_suspend_off": "Mouse/teclado USB nunca dormem por "
                                  "economia de energia. Experimental, "
@@ -1116,7 +1088,7 @@ INPUT_LAG_EFFECTS = {
 INPUT_LAG_ITEM_TITLES = {
     "game_dvr_off": "Game DVR (gravação em fundo) desligado",
     "mouse_accel_off": "Aceleração do mouse desligada",
-    "fullscreen_opt_off": "Otimizações de tela cheia do CS2 desativadas",
+    "fullscreen_opt_off": "Otimizações de tela cheia do jogo desativadas",
     "usb_selective_suspend_off": "Suspensão seletiva de USB desligada",
     "power_plan": "Plano de energia: Desempenho Máximo",
 }
@@ -1238,9 +1210,9 @@ def input_lag_clean_recommendations(data: dict) -> list[str]:
     if hz and hz_max and hz < hz_max:
         recs.append(f"Suba o monitor para {hz_max} Hz em Configurações > "
                     "Tela > Taxa de atualização.")
-    recs.append("No CS2, NVIDIA Reflex em \"Ativado\" (depois teste "
-                "\"Ativado + Boost\") e V-Sync desligado; com G-Sync, "
-                "limite o FPS um pouco abaixo do Hz.")
+    recs.append("No jogo, Reflex/low latency em \"Ativado\" (depois "
+                "teste o modo reforçado) e V-Sync desligado; com "
+                "G-Sync/FreeSync, limite o FPS um pouco abaixo do Hz.")
     if _clamp_number(data.get("polling_hz"), 1000, 125, 8000) < 1000:
         recs.append("Polling do mouse em 1000 Hz ou mais no software "
                     "do mouse — e, se der, cabo no lugar do Wi-Fi.")
@@ -1558,11 +1530,6 @@ def build_home_notices(info: dict, today: Any = None) -> list[str]:
         notices.append(
             "Dica: você está no Wi-Fi. Para jogar, o cabo de rede tende "
             "a ter menos jitter (variação de ping).")
-    if info.get("cs2_encontrado") is False:
-        notices.append(
-            "Dica: não encontrei o CS2 neste PC. Se ele estiver "
-            "instalado, confira a biblioteca da Steam — as funções da "
-            "página CS2 ficam indisponíveis sem ele.")
     driver_date = _driver_date_iso(info.get("gpu_driver_data"))
     if driver_date:
         from datetime import date
@@ -1580,8 +1547,7 @@ def build_home_notices(info: dict, today: Any = None) -> list[str]:
 
 
 def normalize_pc_info(raw: Any, monitor: dict | None = None,
-                      conexao: str | None = None,
-                      cs2_encontrado: bool | None = None) -> dict:
+                      conexao: str | None = None) -> dict:
     """Normaliza hardware (PowerShell) para a página inicial. Só leitura."""
     hw = raw if isinstance(raw, dict) else {}
     cpu = hw.get("cpu") if isinstance(hw.get("cpu"), dict) else {}
@@ -1623,14 +1589,12 @@ def normalize_pc_info(raw: Any, monitor: dict | None = None,
         "monitor_hz": monitor.get("hz_atual"),
         "monitor_hz_maximo": monitor.get("hz_maximo"),
         "conexao": conexao,
-        "cs2_encontrado": cs2_encontrado,
     }
 
 
 def pc_info() -> dict:
     if not IS_WINDOWS:
-        return normalize_pc_info({}, monitor_modes(),
-                                 "Desconhecida", False)
+        return normalize_pc_info({}, monitor_modes(), "Desconhecida")
     raw = powershell_json(
         "$cpu=Get-CimInstance Win32_Processor | Select-Object -First 1 Name,NumberOfCores,NumberOfLogicalProcessors;"
         "$gpu=Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,DriverDate;"
@@ -1638,8 +1602,7 @@ def pc_info() -> dict:
         "$os=Get-CimInstance Win32_OperatingSystem | Select-Object Caption,BuildNumber;"
         "$board=Get-CimInstance Win32_BaseBoard | Select-Object Manufacturer,Product;"
         "[pscustomobject]@{cpu=$cpu;gpu=$gpu;ram=$ram;os=$os;board=$board} | ConvertTo-Json -Depth 4")
-    return normalize_pc_info(raw, monitor_modes(), detect_connection(),
-                             bool(find_cs2()))
+    return normalize_pc_info(raw, monitor_modes(), detect_connection())
 
 
 def _check_status(value: bool | None) -> str:
@@ -1736,6 +1699,8 @@ def set_tweak(tweak_id: str, enabled: bool) -> list[str]:
                 reg_write(rv, original)  # None = apaga o valor (estado padrão)
         if not IS_WINDOWS:
             lines.append("Alterações de registro só acontecem no Windows.")
+    if tweak.needs_reboot and IS_WINDOWS:
+        mark_restart_pending(tweak.id, tweak.title)
     log_event("TOGGLE_ON" if enabled else "TOGGLE_OFF",
               f"{tweak_id} :: {tweak.title}")
     for line in lines:
@@ -1771,7 +1736,7 @@ MAX_PERFORMANCE_TWEAK_IDS = (
     "game_mode",                    # Game Mode ligado
     "game_dvr_off",                 # gravação em fundo desligada
     "mouse_accel_off",              # aceleração do mouse desligada
-    "gpu_preference_cs2",           # CS2 na GPU dedicada (se encontrado)
+    "gpu_preference_jogo",          # jogo escolhido na GPU dedicada
     "fullscreen_opt_off",           # otimizações de tela cheia off (idem)
     "usb_selective_suspend_off",    # USB sem suspensão seletiva (admin)
 )
@@ -1785,7 +1750,7 @@ def max_performance_plan(states: dict[str, bool | None],
     aplicar, ja_ativos, indisponiveis = [], [], []
     for tweak_id in MAX_PERFORMANCE_TWEAK_IDS:
         if available_ids is not None and tweak_id not in available_ids:
-            indisponiveis.append(tweak_id)  # ex.: CS2 não encontrado
+            indisponiveis.append(tweak_id)  # ex.: nenhum jogo escolhido
         elif states.get(tweak_id) is True:
             ja_ativos.append(tweak_id)
         else:
@@ -2133,6 +2098,98 @@ def app_data_dir() -> Path:
     return folder
 
 
+# ---------------------------------------------------------------------------
+# Reinicialização pendente: tweaks que só valem após reiniciar NÃO pedem
+# reinício a cada mudança. A pendência acumula, aparece como aviso
+# discreto na janela e persiste entre aberturas até o PC reiniciar de
+# verdade (detectado comparando o horário de boot).
+# ---------------------------------------------------------------------------
+
+def restart_pending_file() -> Path:
+    return app_data_dir() / "reinicio-pendente.json"
+
+
+def boot_time_epoch() -> float | None:
+    """Horário de boot do sistema (epoch), ou None se não der para ler."""
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            uptime_ms = ctypes.windll.kernel32.GetTickCount64()  # type: ignore[attr-defined]
+            return time.time() - (uptime_ms / 1000.0)
+        except Exception:
+            return None
+    try:
+        for line in Path("/proc/stat").read_text(
+                encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("btime "):
+                return float(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _load_restart_pending() -> dict | None:
+    try:
+        data = json.loads(restart_pending_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("tweaks") else None
+
+
+def clear_restart_pending() -> None:
+    try:
+        restart_pending_file().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def restart_pending_state(boot_time: float | None = None) -> dict | None:
+    """Pendência atual, ou None. Se o PC já reiniciou desde que ela foi
+    registrada (boot mais novo), limpa e retorna None."""
+    data = _load_restart_pending()
+    if data is None:
+        return None
+    current_boot = boot_time_epoch() if boot_time is None else boot_time
+    stored_boot = data.get("boot_time")
+    if (current_boot and isinstance(stored_boot, (int, float))
+            and current_boot > stored_boot + 60):
+        clear_restart_pending()
+        return None
+    return data
+
+
+def mark_restart_pending(tweak_id: str, title: str,
+                         boot_time: float | None = None) -> dict:
+    """Acumula um ajuste na pendência (sem duplicar). Retorna o estado."""
+    data = restart_pending_state(boot_time) or {
+        "desde": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "boot_time": boot_time_epoch() if boot_time is None else boot_time,
+        "tweaks": [],
+    }
+    if not any(t.get("id") == tweak_id for t in data["tweaks"]):
+        data["tweaks"].append({"id": tweak_id, "titulo": title})
+    try:
+        restart_pending_file().write_text(
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+    except OSError:
+        pass
+    log_event("REINICIO_PENDENTE", f"{tweak_id} :: {title}")
+    return data
+
+
+def restart_pending_message(state: dict | None) -> str:
+    if not state or not state.get("tweaks"):
+        return ""
+    titles = [t.get("titulo") or t.get("id") for t in state["tweaks"]]
+    shown = "; ".join(titles[:3])
+    if len(titles) > 3:
+        shown += f" e mais {len(titles) - 3}"
+    return (f"⟳ Reinicialização pendente — reinicie o PC para aplicar "
+            f"todas as mudanças ({len(titles)} ajuste(s): {shown}). "
+            "Pode configurar tudo e reiniciar uma vez no final.")
+
+
 def secret_file_path() -> Path:
     return Path.home() / ".gsboost-secret"
 
@@ -2329,7 +2386,7 @@ def license_label(status: dict) -> str:
 def visible_pages(status: dict) -> list[str]:
     """Páginas da sidebar: Administrador só para key admin."""
     pages = ["Visão geral", "Benchmark", "Windows", "Registro",
-             "Mouse", "CS2",
+             "Mouse", "Jogos",
              "Rede", "Input Lag"]
     if status.get("ativa") and status.get("tipo") == "admin":
         pages.append("Administrador")
@@ -2688,7 +2745,7 @@ def _draw_nav_icon(canvas, name: str, cx: int, cy: int, color: str) -> None:
                            outline=color, width=w)
         canvas.create_line(cx, cy - 8, cx, cy - 2, fill=color, width=w,
                            capstyle="round")
-    elif name == "CS2":  # mira
+    elif name == "Jogos":  # mira
         canvas.create_oval(cx - 6, cy - 6, cx + 6, cy + 6,
                            outline=color, width=w)
         for x1, y1, x2, y2 in ((cx, cy - 9, cx, cy - 4),
@@ -3787,6 +3844,17 @@ def _launch_gui_once(theme_name: str) -> str | None:
     _apply_window_icon(root)
     custom_chrome = _frameless(root)
 
+    def request_close() -> None:
+        """Fechar com pendência: um aviso gentil, sem travar o usuário."""
+        state = restart_pending_state()
+        if state and not messagebox.askyesno(
+                APP_NAME,
+                restart_pending_message(state) + "\n\n"
+                "Fechar o GS Boost mesmo assim? O aviso continua "
+                "aparecendo até você reiniciar."):
+            return
+        root.destroy()
+
     def toggle_theme() -> None:
         new_theme = "white" if theme_name == "dark" else "dark"
         save_theme(new_theme)
@@ -3795,8 +3863,9 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     if custom_chrome:
         _make_titlebar(root, theme_name, pal, f"{APP_NAME} {VERSION}",
-                       "principal", root.destroy,
+                       "principal", request_close,
                        on_theme_toggle=toggle_theme)
+    root.protocol("WM_DELETE_WINDOW", request_close)
 
     outputs: dict[str, scrolledtext.ScrolledText] = {}
     page_status: dict[str, tk.Label] = {}
@@ -3839,8 +3908,25 @@ def _launch_gui_once(theme_name: str) -> str | None:
                       fg=MUTED, bg=BG)
     status.pack(side="bottom", anchor="w", padx=20, pady=(2, 10))
 
+    # aviso discreto de reinicialização pendente (sem pop-ups repetidos)
+    restart_banner = tk.Label(
+        root, text="", font=("Segoe UI", 9, "bold"), fg=pal["WARN"],
+        bg=pal["ACCENT_SOFT"], anchor="w", justify="left",
+        wraplength=900, padx=14, pady=8)
+
+    def refresh_restart_banner() -> None:
+        message = restart_pending_message(restart_pending_state())
+        if message:
+            restart_banner.config(text=message)
+            if not restart_banner.winfo_ismapped():
+                restart_banner.pack(fill="x", padx=20, pady=(0, 4),
+                                    before=body)
+        else:
+            restart_banner.pack_forget()
+
     body = tk.Frame(root, bg=BG)
     body.pack(fill="both", expand=True, padx=16, pady=8)
+    refresh_restart_banner()
 
     # ---- barra lateral ----
     sidebar = tk.Frame(body, bg=SIDEBAR, width=208,
@@ -4187,13 +4273,13 @@ def _launch_gui_once(theme_name: str) -> str | None:
         if tweak.needs_admin:
             chips.append(("admin", "muted"))
         if tweak.needs_reboot:
-            chips.append(("reiniciar", "muted"))
+            chips.append(("vale após reiniciar", "warn"))
         instance: dict[str, Any] = {}
 
         def on_change(enabled: bool) -> bool:
             if enabled and tweak.needs_admin and not messagebox.askyesno(
                     APP_NAME, f"'{tweak.title}' exige executar o app como "
-                              "administrador e reiniciar o PC. Continuar?"):
+                              "administrador. Continuar?"):
                 return False
             set_tweak(tweak.id, enabled)
             sync_toggles(tweak.id, enabled, source=instance.get("toggle"))
@@ -4204,10 +4290,12 @@ def _launch_gui_once(theme_name: str) -> str | None:
             if "toggle" in instance:
                 instance["toggle"].draw()
             msg = (f"{'Ligado' if enabled else 'Desligado'}: {tweak.title}."
-                   + (" Reinicie o PC para valer."
+                   + (" Vale após reiniciar o PC — configure tudo e "
+                      "reinicie uma vez no final."
                       if tweak.needs_reboot else "")
                    + " Detalhes no log do Administrador.")
             page_message(key, msg)
+            refresh_restart_banner()
             refresh_admin_log()
             notify_state_change()
             return True
@@ -4313,6 +4401,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             return
         restore_all()
         refresh_toggles()
+        refresh_restart_banner()
         page_message(key, "Alterações revertidas pelo backup. Na próxima "
                           "abertura o Modo máxima performance reaplica o "
                           "perfil. Detalhes no log do Administrador.")
@@ -4415,8 +4504,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             f"(build {show(info.get('windows_build'))})\n"
             f"🖥️  Monitor: {res} @ {show(hz, ' Hz')}"
             + (f"  ({1000 / hz:.2f} ms/quadro)" if hz else "") + "\n"
-            f"🌐  Conexão: {show(info.get('conexao'))}   ·   "
-            f"CS2 encontrado: {'sim' if info.get('cs2_encontrado') else 'não'}"))
+            f"🌐  Conexão: {show(info.get('conexao'))}"))
         for child in checklist_box.winfo_children():
             child.destroy()
         symbols = {"ok": ("✓", OK), "off": ("✗", ACCENT),
@@ -4472,10 +4560,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 return
             log_event("DIAGNOSTICO", json.dumps(info, ensure_ascii=False))
             page_message("geral", "Diagnóstico completo concluído: "
-                                  f"monitor {info.get('monitor_hz') or '?'} Hz · "
-                                  "CS2 " + ("encontrado" if info.get("cs2_exe")
-                                            else "não encontrado") +
-                                  ". Detalhes no log do Administrador.")
+                                  f"monitor {info.get('monitor_hz') or '?'} Hz. "
+                                  "Detalhes no log do Administrador.")
             refresh_admin_log()
 
         page_message("geral", "Rodando diagnóstico completo…")
@@ -4695,7 +4781,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
     page_actions(frame, ids_windows, "windows", extra=lambda bar: btn(
         bar, "Limpeza de temporários (prévia)", cleanup_preview))
 
-    # ---- Registro / Mouse / CS2 ----
+    # ---- Registro / Mouse ----
     ids_reg = category_page(
         "Registro", "registro",
         "Experimentos de registro: um de cada vez, com benchmark antes/depois. "
@@ -4708,17 +4794,63 @@ def _launch_gui_once(theme_name: str) -> str | None:
         "DPI/sensibilidade é preferência pessoal — o app não mexe nisso.")
     page_actions(pages["Mouse"], ids_mouse, "mouse")
 
-    ids_cs2 = category_page(
-        "CS2", "cs2",
-        "No jogo: NVIDIA Reflex 'Ativado' (depois teste '+ Boost'), "
-        "V-Sync desligado, sombras/shader no baixo para FPS máximo.")
-    def do_autoexec() -> None:
-        log_event("AUTOEXEC", "write_autoexec")
-        page_message("cs2", write_autoexec())
-        refresh_admin_log()
+    # ---- Jogos: tweaks por aplicativo (genérico, qualquer jogo) ----
+    make_page("Jogos")
 
-    page_actions(pages["CS2"], ids_cs2, "cs2", extra=lambda bar: btn(
-        bar, "Criar autoexec.cfg", do_autoexec))
+    def build_jogos() -> None:
+        frame = pages["Jogos"]
+        for child in frame.winfo_children():
+            child.destroy()
+        tk.Label(frame, text="Jogos", font=("Segoe UI", 16, "bold"),
+                 fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+        tk.Label(frame, text="Otimizações por jogo/aplicativo: escolha o "
+                             "executável (.exe) e os ajustes abaixo valem "
+                             "para ele. No jogo, Reflex/low latency "
+                             "ligado e V-Sync desligado costumam ajudar.",
+                 font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
+                 justify="left").pack(anchor="w", padx=6, pady=(0, 6))
+        exe = selected_game_exe()
+        tk.Label(frame, text=(f"Jogo escolhido: {exe}" if exe else
+                              "Nenhum jogo escolhido ainda — clique em "
+                              "'Escolher jogo (.exe)' para liberar os "
+                              "ajustes por aplicativo."),
+                 font=("Segoe UI", 10, "bold" if exe else "normal"),
+                 fg=FG if exe else MUTED, bg=BG, wraplength=660,
+                 justify="left").pack(anchor="w", padx=10, pady=4)
+        ids = []
+        for tweak in all_tweaks():
+            if TWEAK_CATEGORY.get(tweak.id) == "Jogos":
+                ids.append(tweak.id)
+                tweak_card(frame, tweak, "jogos")
+
+        def choose_game() -> None:
+            from tkinter import filedialog
+            path = filedialog.askopenfilename(
+                title="Escolher jogo/aplicativo (.exe)",
+                filetypes=[("Executável", "*.exe"), ("Todos", "*.*")])
+            if not path:
+                return
+            save_selected_game_exe(path)
+            log_event("JOGO_ESCOLHIDO", path)
+            build_jogos()
+            page_message("jogos", f"Jogo escolhido: {path}. Os ajustes "
+                                  "abaixo já valem para ele.")
+            refresh_admin_log()
+
+        def jogos_cleanup() -> None:
+            text = cleanup_temp(dry_run=True)
+            log_event("LIMPEZA_PREVIA", text)
+            page_message("jogos", text.splitlines()[0] +
+                         " Detalhes no log do Administrador.")
+            refresh_admin_log()
+
+        def jogos_extra(bar) -> None:
+            btn(bar, "Escolher jogo (.exe)", choose_game, primary=True)
+            btn(bar, "Limpeza de temporários (prévia)", jogos_cleanup)
+
+        page_actions(frame, ids, "jogos", extra=jogos_extra)
+
+    build_jogos()
 
     # ---- Rede: diagnóstico, ping/jitter/perda, MTU + tweak de rede ----
     frame = scrollable_page("Rede")
@@ -4940,12 +5072,12 @@ def _launch_gui_once(theme_name: str) -> str | None:
             elif tweak_id in lag_defaults:
                 states[tweak_id] = lag_defaults[tweak_id]
             else:
-                states[tweak_id] = None  # ex.: CS2 não encontrado
+                states[tweak_id] = None  # ex.: nenhum jogo escolhido
         return states
 
     controls = tk.Frame(frame, bg=BG)
     controls.pack(anchor="w", padx=2, pady=4)
-    tk.Label(controls, text="Seu FPS médio no CS2:",
+    tk.Label(controls, text="Seu FPS médio no jogo:",
              font=("Segoe UI", 9, "bold"), fg=FG, bg=BG).pack(
                  side="left", padx=4)
     fps_entry = _RoundedEntry(controls, pal, width=8, bg=BG)
@@ -5067,8 +5199,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
     for tweak_id in INPUT_LAG_TWEAK_IDS:
         tweak = tweaks_by_id.get(tweak_id)
         if tweak is None:
-            tk.Label(frame, text="✗  Otimizações de tela cheia do CS2: "
-                                 "CS2 não encontrado neste PC.",
+            tk.Label(frame, text="✗  Otimizações de tela cheia: escolha "
+                                 "um jogo na página Jogos.",
                      font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(
                          anchor="w", padx=10, pady=4)
             continue
@@ -5189,7 +5321,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
         add_nav(name)
     tk.Frame(sidebar, bg=pal["BORDER"], height=1).pack(
         side="bottom", fill="x", padx=16)
-    tk.Label(sidebar, text="Sem tocar no processo\ndo CS2 · sem desativar\nantivírus",
+    tk.Label(sidebar, text="Sem tocar nos processos\ndos jogos · sem desativar\nantivírus",
              font=("Segoe UI", 8), fg=pal["FAINT"], bg=SIDEBAR,
              justify="left").pack(side="bottom", anchor="w", padx=18, pady=14)
 

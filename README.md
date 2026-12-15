@@ -1,11 +1,11 @@
-# GS Boost — otimizador de CS2
+# GS Boost — otimizador de PC
 
 Protótipo feito para o PC do Gabriel (Ryzen 7 5700X + RTX 4060 Ti 8 GB +
 32 GB DDR4-3200 + NVMe), inspirado nos apps de "boost" famosos, mas com
 três diferenças importantes:
 
 1. **Diagnóstico primeiro** — mostra CPU, GPU, RAM (velocidade real),
-   placa-mãe, Windows, Hz do monitor, plano de energia e onde está o CS2.
+   placa-mãe, Windows, Hz do monitor e plano de energia.
 2. **Tudo é reversível** — cada alteração guarda o valor anterior em
    `%LOCALAPPDATA%\GSBoost\backup.json (ou a pasta antiga `GabrielBoost`, se já existir — compatibilidade)` e o botão *Reverter tudo*
    restaura exatamente como estava.
@@ -14,7 +14,8 @@ três diferenças importantes:
 
 ## O que ele NÃO faz (de propósito)
 
-- Não abre, lê nem injeta código no `cs2.exe` (zero risco de VAC por isso).
+- Não abre, lê nem injeta código no processo de jogos/aplicativos
+  (zero risco de anticheat por isso).
 - Não desativa Windows Defender/antivírus, Secure Boot, TPM ou anticheat.
 - Não faz "limpeza de registro" nem "limpeza de RAM" (placebo clássico).
 - Não mexe na BIOS sozinho. XMP/DOCP, PBO e Curve Optimizer são guiados
@@ -44,19 +45,18 @@ comparar**. Se piorar, reverta.
 | Windows Game Mode | média | ligado |
 | Game DVR (gravação em fundo) desligado | média | ligado |
 | Aceleração do mouse desligada | alta p/ consistência | ligado |
-| CS2 na GPU dedicada (alto desempenho) | média | ligado |
+| Jogo escolhido na GPU dedicada (alto desempenho) | média | ligado |
 | HAGS (agendamento de GPU por hardware) | experimental | desligado |
 | Desativar otimizações de tela cheia | experimental | desligado |
 | Limpeza de temporários > 7 dias (com prévia) | organização | manual |
-| `autoexec.cfg` com `fps_max 0` (sem sobrescrever o seu) | básico | manual |
 
 ## Como medir de verdade (antes/depois)
 
-FPS médio sozinho engana. O que importa em CS2 é **1% low** e
+FPS médio sozinho engana. O que importa em jogo é **1% low** e
 **frametime** (stutter). Protocolo:
 
-1. Instale o mapa de benchmark da Workshop (ex.: "CS2 FPS Benchmark")
-   e o CapFrameX ou PresentMon para capturar.
+1. Use o benchmark interno do jogo (ou uma cena repetível) e o
+   CapFrameX ou PresentMon para capturar.
 2. Rode o benchmark **3 vezes** antes de aplicar qualquer coisa;
    anote média, 1% low e 0.1% low (use a mediana das 3).
 3. Aplique os tweaks, reinicie se pedido, rode **3 vezes** de novo
@@ -70,21 +70,21 @@ FPS médio sozinho engana. O que importa em CS2 é **1% low** e
       (o diagnóstico mostra a velocidade real; se aparecer 2133/2400,
       esse é provavelmente o maior ganho disponível).
 - [ ] **Monitor no Hz máximo** no Windows (o diagnóstico mostra o Hz atual).
-- [ ] **NVIDIA Reflex** ligado no CS2 (testar "Ativado" vs "Ativado + Boost").
+- [ ] **Reflex/low latency** ligado no jogo (testar "Ativado" vs o modo reforçado).
 - [ ] **Driver NVIDIA atualizado** e, no painel, modo de energia
-      "Preferir desempenho máximo" só para o CS2.
+      "Preferir desempenho máximo" só para o jogo.
 - [ ] **Temperaturas**: CPU/GPU durante a partida (HWMonitor). 5700X
       quente = boost menor. PBO + Curve Optimizer negativo leve
       (ex.: −15) pode ajudar se a refrigeração aguentar — testar estabilidade.
 - [ ] **Resolução/config**: sombras e shader detail são os maiores
-      custos; 1280×960 esticado é o padrão competitivo.
+      custos em jogos competitivos; resolução menor = mais FPS.
 - [ ] Fechar overlay/gravadores que você não usa (Discord, GeForce overlay)
       durante o benchmark para comparar limpo.
 
 ## Expectativa realista para esse PC
 
 Com 5700X + 4060 Ti em 1080p baixo/competitivo, referências públicas
-ficam aproximadamente entre **360–470 FPS médios** dependendo de mapa, config e
+ficam aproximadamente entre **360–470 FPS médios** dependendo de jogo, config e
 benchmark, com 1% lows bem abaixo disso. Se o seu PC já está nessa
 faixa com XMP ligado e monitor no Hz certo, um otimizador honesto
 entrega poucos % e menos stutter — não +45%. Ganhos gigantes nos
@@ -113,7 +113,7 @@ em cenas diferentes.
 
 Mesmo com backup e por conta e risco do usuário, o GS Boost não inclui:
 desativar Defender/antivírus, alterações em nível de kernel, contorno de
-anticheat nem qualquer alteração/injeção no processo do CS2. Motivos
+anticheat nem qualquer alteração/injeção no processo de jogos. Motivos
 práticos: risco de ban (VAC/FACEIT/GamersClub), PC desprotegido e ganho de
 FPS não comprovado. Se um dia o app virar produto, essas funções também
 destruiriam a confiança que é o diferencial dele. O caminho "admin" do app
@@ -122,10 +122,10 @@ benchmark antes/depois registrado.
 
 ## Novidades da v0.3
 
-- **Layout em guias**: Visão geral · Windows · Registro · Mouse · CS2 ·
+- **Layout em guias**: Visão geral · Windows · Registro · Mouse · Jogos ·
   Input Lag · Administrador.
 - **Visão geral só informativa**: tipo de conexão atual (cabo/Wi-Fi),
-  Hz atual do monitor (com ms por quadro) e se o CS2 foi encontrado.
+  Hz atual do monitor (com ms por quadro).
 - **Guia Administrador com log**: todo comando/ação executado pelo app é
   registrado com data/hora em `%LOCALAPPDATA%\GSBoost\admin.log (idem, pasta antiga é reaproveitada)`
   (também via CLI `--admin-log`), junto do ponto de restauração e do
@@ -191,7 +191,7 @@ git push origin main --tags
 - **Layout tecnológico**: tema escuro premium, barra lateral de navegação
   com hover/estado ativo, cards arredondados, destaque **vermelho neon sobre preto** e
   cabeçalho com nome, versão e status. As guias viraram páginas na sidebar:
-  Visão geral · Windows · Registro · Mouse · CS2 · Input Lag · Administrador.
+  Visão geral · Windows · Registro · Mouse · Jogos · Input Lag · Administrador.
 - **Botões liga/desliga (toggles animados)** para cada modificação,
   refletindo o estado real detectado no PC. Ao alternar, o app aplica ou
   reverte **aquele tweak** individualmente, com backup prévio dos valores
@@ -314,7 +314,7 @@ uma vez. Daí em diante, atualizações seguem automáticas.
   - CLI: `--rede` (diagnóstico + ping) e `--mtu`.
 - **Página inicial (Visão geral) só com informações do PC + checklist**:
   CPU, GPU/driver, RAM total e velocidade real, placa-mãe, Windows,
-  monitor (resolução/Hz), conexão e CS2 encontrado — tudo somente
+  monitor (resolução/Hz) e conexão — tudo somente
   leitura. Ao lado de cada função, **✓ verde** se já está otimizada,
   **✗ vermelho** se não está (estado real detectado, o mesmo dos
   toggles) ou **?** quando não dá para detectar (sem chute). Itens
@@ -329,7 +329,8 @@ uma vez. Daí em diante, atualizações seguem automáticas.
   consumo de energia não é critério para jogar): a cada abertura do app
   (após a ativação), o perfil é garantido automaticamente — plano de
   energia Desempenho Máximo, Game Mode ligado, Game DVR desligado,
-  aceleração do mouse desligada, CS2 na GPU dedicada, otimizações de
+  aceleração do mouse desligada, jogo escolhido na GPU dedicada,
+  otimizações de
   tela cheia desativadas e suspensão seletiva de USB desligada — sempre
   pelos mesmos caminhos reversíveis dos toggles, com backup. Se algo
   tiver sido alterado fora do app (ou desligado num toggle para teste),
@@ -367,13 +368,13 @@ uma vez. Daí em diante, atualizações seguem automáticas.
   do checklist): dicas discretas, sem pop-up nem tom alarmante, a
   partir do diagnóstico real — RAM abaixo da velocidade nominal
   (sugerir XMP/DOCP na BIOS), monitor abaixo do Hz máximo detectado,
-  conexão Wi-Fi (sugerir cabo), CS2 não encontrado e driver de vídeo
+  conexão Wi-Fi (sugerir cabo) e driver de vídeo
   antigo quando a data é detectável. Se estiver tudo certo, uma linha
   positiva: "Nenhum aviso — seu PC está bem configurado."
 - **Painel tipo "cmd" só onde há teste/diagnóstico**: a caixa de saída
   fica apenas em **Benchmark**, **Rede**, **Input Lag** e
   **Administrador** (log).
-  Visão geral, Windows, Registro, Mouse e CS2 não têm mais a caixa —
+  Visão geral, Windows, Registro, Mouse e Jogos não têm mais a caixa —
   aplicar/reverter/simular mostra uma **mensagem curta de status na
   própria página** e o detalhe completo vai para o log do
   Administrador.
@@ -442,3 +443,24 @@ timeout total (o teste nunca fica parado indefinidamente) e botão
 **Cancelar teste**. O teste de MTU mostra cada tamanho testado ao
 vivo, com o veredito (passou/fragmentaria/sem resposta) e o mesmo
 cancelamento.
+
+### Desvinculação de jogo específico (v0.5.2)
+
+O GS Boost é um **otimizador de PC em geral**, não de um jogo só. A
+antiga página específica virou **Jogos**: você escolhe o executável
+(.exe) de qualquer jogo/aplicativo e os ajustes por aplicativo (GPU
+dedicada, desativar otimizações de tela cheia) valem para ele, junto
+da limpeza de temporários com prévia. Sem jogo escolhido, esses
+ajustes simplesmente não aparecem — o resto do app funciona igual.
+
+### Reinicialização pendente (v0.5.2)
+
+Ajustes que só valem após reiniciar (HAGS, suspensão seletiva de USB,
+tweak de rede) **não pedem reinício a cada mudança**: a alteração é
+aplicada, o card mostra o chip "vale após reiniciar" e um aviso
+discreto no topo da janela acumula tudo — "⟳ Reinicialização pendente
+— reinicie o PC para aplicar todas as mudanças". Você configura tudo
+e reinicia uma vez no final. A pendência persiste entre aberturas e
+some sozinha quando o app detecta que o PC reiniciou (horário de
+boot novo). Fechar o app com pendência mostra um único aviso gentil,
+com opção de fechar mesmo assim.
