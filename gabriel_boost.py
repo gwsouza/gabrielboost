@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.2 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.3 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -2938,11 +2938,17 @@ def is_admin() -> bool:
 
 def cleanup_scan(roots: dict[str, Path] | None = None,
                  now: float | None = None) -> list[dict]:
-    """SCAN da página Limpeza: por categoria, arquivos e tamanho."""
+    """SCAN da página Limpeza: por categoria, arquivos e tamanho.
+
+    Com `roots`, analisa SÓ as categorias informadas (isolamento de
+    teste: não varre as pastas reais do sistema sem necessidade).
+    """
     reference = now if now is not None else time.time()
     result = []
     for category in _cleanup_definitions():
-        if roots and category["id"] in roots:
+        if roots is not None:
+            if category["id"] not in roots:
+                continue
             category = {**category, "paths": [roots[category["id"]]]}
         if category.get("empty_dirs_only"):
             dirs = _empty_dirs(category, reference)

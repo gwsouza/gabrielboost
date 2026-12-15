@@ -540,3 +540,14 @@ a partir da ativação.
   documentos/downloads/área de trabalho e **não tem limpador de
   registro**. Categorias admin vêm com chip e ficam desmarcadas sem
   elevação. CLI: `--limpeza-scan` (só analisa).
+
+### Correção v0.5.3 — testes no Windows (CI)
+
+A release v0.5.2 falhou no passo de testes do GitHub Actions
+(windows-latest): o teste dos tweaks dinâmicos assumia lista vazia
+sem jogo escolhido, mas no Windows real o tweak experimental do
+Nagle entra na lista a partir das interfaces de rede da máquina.
+O teste agora controla as GUIDs (isolamento de ambiente) e cobre
+explicitamente a inclusão do Nagle; o SCAN da Limpeza com `roots`
+analisa só as categorias pedidas, sem varrer pastas reais do
+sistema em teste. Sem mudança de comportamento no app.

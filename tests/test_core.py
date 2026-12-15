@@ -80,10 +80,10 @@ def test_validate_manifest_exige_sha256():
                            "sha256": "a" * 64})
 
 
-def test_version_0_5_2():
+def test_version_0_5_3():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.2"
-    assert is_newer(VERSION, "0.5.1")
+    assert VERSION == "0.5.3"
+    assert is_newer(VERSION, "0.5.2")
 
 
 SECRET_TESTE = "segredo-de-teste"
@@ -809,7 +809,7 @@ def test_extract_copyable_key_e_segredo():
     assert gb.extract_copyable(f"{key}\n(segredo lido de: arquivo)") == key
     segredo = "a" * 64
     assert gb.extract_copyable(f"Segredo criado:\n{segredo}\nGuarde") == segredo
-    assert gb.extract_copyable("GS Boost 0.5.2") == "GS Boost 0.5.2"
+    assert gb.extract_copyable("GS Boost 0.5.3") == "GS Boost 0.5.3"
 
 
 def test_main_gerar_key_admin_emite_saida(monkeypatch, tmp_path):
@@ -986,6 +986,10 @@ def test_mtu_stream_emite_cada_tamanho_e_cancela():
 def test_jogo_escolhido_tweaks_dinamicos(tmp_path, monkeypatch):
     import gabriel_boost as gb
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    # isolamento: no Windows real, dynamic_tweaks() também inclui o
+    # Nagle das interfaces da máquina — aqui controlamos as GUIDs para
+    # o teste não depender do ambiente (foi a falha do CI na v0.5.2)
+    monkeypatch.setattr(gb, "network_interface_guids", lambda: [])
     # sem jogo escolhido: nenhum tweak por aplicativo
     assert gb.selected_game_exe() is None
     assert gb.dynamic_tweaks() == []
@@ -1005,6 +1009,11 @@ def test_jogo_escolhido_tweaks_dinamicos(tmp_path, monkeypatch):
     # pagina Jogos existe; nenhuma pagina especifica de jogo
     pages = gb.visible_pages({"ativa": True, "tipo": "admin"})
     assert "Jogos" in pages
+    # com interfaces de rede (Windows real), o Nagle entra nos dinâmicos
+    # mesmo sem jogo escolhido — comportamento esperado, não bug
+    monkeypatch.setattr(gb, "network_interface_guids",
+                        lambda: ["{AAAA-1111}"])
+    assert [t.id for t in gb.dynamic_tweaks()] == ["nagle_off"]
 
 
 def test_reinicializacao_pendente_acumula_e_limpa_apos_boot(
@@ -1293,6 +1302,8 @@ def test_limpeza_scan_filtros_e_limpar(tmp_path):
     os.utime(empty, (now - 48 * 3600, now - 48 * 3600))
     roots = {"temp_usuario": temp, "pastas_vazias": temp}
     scan = {c["id"]: c for c in cleanup_scan(roots, now=now)}
+    # com roots, só as categorias pedidas (não varre o sistema real)
+    assert set(scan) == {"temp_usuario", "pastas_vazias"}
     # recente (<24h) fica fora do scan e conta como pulado
     assert scan["temp_usuario"]["arquivos"] == 1
     assert scan["temp_usuario"]["bytes"] == 2048
@@ -1324,6 +1335,7 @@ def test_lol_config_com_backup(tmp_path):
                                                "lol_close_client", True)
     msg = set_lol_setting(tmp_path, "lol_vsync_off", True)
     assert "Backup" in msg
-    assert "WaitForVSync=0" in (config / "game.cfg").read_text()
+    assert "WaitForVSync=0" in (config / "game.cfg").read_text(
+        encoding="utf-8")
     assert (config / "game.cfg.bak").exists()
     assert lol_setting_state(tmp_path, "lol_vsync_off") is True
