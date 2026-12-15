@@ -410,11 +410,11 @@ def test_build_checklist_sem_dados_eh_unknown():
 
 def test_janelas_compactas_e_centralizadas():
     import gabriel_boost as gb
-    assert gb.ACTIVATION_WINDOW_SIZE == (420, 520)
+    assert gb.ACTIVATION_WINDOW_SIZE == (420, 470)
     assert gb.SPLASH_WINDOW_SIZE[0] == 420
-    assert gb.centered_geometry(420, 520, 1920, 1080) == "420x520+750+280"
+    assert gb.centered_geometry(420, 470, 1920, 1080) == "420x470+750+305"
     # tela menor que a janela: nunca posição negativa
-    assert gb.centered_geometry(420, 520, 320, 480) == "420x520+0+0"
+    assert gb.centered_geometry(420, 470, 320, 400) == "420x470+0+0"
 
 
 def test_loading_sequence_ativacao():
@@ -444,3 +444,49 @@ def test_theme_switch_posicao_por_tema():
     assert gb.theme_from_switch_position(0.0) == "dark"
     assert gb.theme_from_switch_position(1.0) == "white"
     assert gb.theme_from_switch_position(0.49) == "dark"
+
+
+# --- Botao "Solicite sua key" (link do Discord configuravel) ---
+
+def test_discord_url_validacao():
+    import pytest
+    import gabriel_boost as gb
+    assert gb.validate_discord_url("") == ""
+    assert gb.validate_discord_url("  https://discord.gg/gsboost  ") == \
+        "https://discord.gg/gsboost"
+    assert gb.validate_discord_url("http://discord.com/invite/abc") == \
+        "http://discord.com/invite/abc"
+    for invalida in ("discord.gg/gsboost", "ftp://discord.gg/x",
+                     "https://", "https://sem ponto", "javascript:alert(1)"):
+        with pytest.raises(ValueError):
+            gb.validate_discord_url(invalida)
+
+
+def test_discord_link_persistencia_e_sem_link(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(gb, "DISCORD_INVITE_URL", "")
+    # sem link configurado: aviso amigavel, nao abre nada quebrado
+    assert gb.get_discord_invite_url() == ""
+    action, payload = gb.discord_request_action()
+    assert action == "warn" and "ainda não configurado" in payload
+    # salva pelo painel admin -> persiste e o botao passa a abrir
+    assert gb.save_discord_invite_url("https://discord.gg/gsboost") == \
+        "https://discord.gg/gsboost"
+    assert gb.get_discord_invite_url() == "https://discord.gg/gsboost"
+    assert gb.discord_request_action() == \
+        ("open", "https://discord.gg/gsboost")
+    # salvar nao apaga o tema (e vice-versa)
+    gb.save_theme("white")
+    assert gb.get_discord_invite_url() == "https://discord.gg/gsboost"
+    assert gb.load_theme() == "white"
+    # limpar volta ao aviso
+    assert gb.save_discord_invite_url("") == ""
+    assert gb.discord_request_action()[0] == "warn"
+    # constante da build vale quando nao ha link salvo
+    monkeypatch.setattr(gb, "DISCORD_INVITE_URL",
+                        "https://discord.gg/da-build")
+    assert gb.get_discord_invite_url() == "https://discord.gg/da-build"
+    # link salvo invalido no arquivo e ignorado (cai na constante/aviso)
+    gb._save_preferences({"discord_invite_url": "nao-e-url"})
+    assert gb.get_discord_invite_url() == "https://discord.gg/da-build"

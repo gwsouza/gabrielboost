@@ -1585,9 +1585,103 @@ def save_theme(theme: str) -> str:
 def theme_palette(theme: str) -> dict:
     return THEMES[theme if theme in THEMES else "dark"]
 
+
+# Link do servidor de Discord onde o cliente solicita a key.
+# PLACEHOLDER: troque pelo convite real (ex.: "https://discord.gg/seu-servidor")
+# antes de compilar/publicar para os clientes verem o link. Tambem da para
+# configurar pelo painel Administrador (salvo em preferencias.json, vale
+# neste PC; para distribuir, o caminho e esta constante na build).
+DISCORD_INVITE_URL = ""
+
+DISCORD_NOT_CONFIGURED_MSG = ("Link do Discord ainda não configurado. "
+                              "Solicite sua key ao administrador do GS Boost.")
+
+
+def _load_preferences() -> dict:
+    try:
+        data = json.loads(preferences_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (ValueError, OSError):
+        return {}
+
+
+def _save_preferences(data: dict) -> None:
+    preferences_file().write_text(json.dumps(data, indent=2),
+                                  encoding="utf-8")
+
+
+def validate_discord_url(url: str) -> str:
+    """Normaliza/valida o link do Discord. Vazio = sem link (limpa).
+    Levanta ValueError para URL invalida."""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    if any(ch.isspace() for ch in url):
+        raise ValueError("O link não pode conter espaços.")
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Informe um link válido começando com "
+                         "https:// (ex.: https://discord.gg/seu-servidor).")
+    if "." not in parsed.netloc and parsed.hostname != "localhost":
+        raise ValueError("Informe um link válido começando com "
+                         "https:// (ex.: https://discord.gg/seu-servidor).")
+    return url
+
+
+def get_discord_invite_url() -> str:
+    """Link configurado no painel (preferencias) ou a constante da build.
+    Retorna "" se nenhum dos dois for um link valido."""
+    for candidate in (_load_preferences().get("discord_invite_url", ""),
+                      DISCORD_INVITE_URL):
+        try:
+            url = validate_discord_url(str(candidate or ""))
+        except ValueError:
+            continue
+        if url:
+            return url
+    return ""
+
+
+def save_discord_invite_url(url: str) -> str:
+    """Salva (ou limpa, com vazio) o link do Discord nas preferencias."""
+    normalized = validate_discord_url(url)
+    data = _load_preferences()
+    if normalized:
+        data["discord_invite_url"] = normalized
+    else:
+        data.pop("discord_invite_url", None)
+    _save_preferences(data)
+    log_event("DISCORD_LINK", "configurado" if normalized else "limpo")
+    return normalized
+
+
+def discord_request_action(url: str | None = None) -> tuple[str, str]:
+    """O que o botao 'Solicite sua key' faz: ("open", url) ou
+    ("warn", mensagem) quando nao ha link configurado."""
+    link = get_discord_invite_url() if url is None else ""
+    if url is not None:
+        try:
+            link = validate_discord_url(url)
+        except ValueError:
+            link = ""
+    if link:
+        return ("open", link)
+    return ("warn", DISCORD_NOT_CONFIGURED_MSG)
+
+
+def open_discord_invite() -> tuple[str, str]:
+    """Abre o Discord no navegador, ou devolve o aviso amigavel."""
+    action, payload = discord_request_action()
+    if action == "open":
+        import webbrowser
+        webbrowser.open(payload)
+        log_event("DISCORD_LINK", "aberto pela tela de ativacao")
+    return action, payload
+
 # --- UX de abertura: janela compacta, loading e switch de tema ---
 
-ACTIVATION_WINDOW_SIZE = (420, 520)
+ACTIVATION_WINDOW_SIZE = (420, 470)
 SPLASH_WINDOW_SIZE = (420, 320)
 ACTIVATION_LOADING_STEPS = ("Validando key...", "Ativando...",
                             "Carregando GS Boost...")
@@ -1873,13 +1967,12 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
     _logo_block(root, pal, BG, "Ativação por key")
 
     expired = lic_status.get("motivo") == "expirada"
-    hint = ("Sua key expirou. Ative uma key nova para continuar."
-            if expired else
-            "Cole a sua key de ativação para liberar o app. Ela fica "
-            "registrada neste PC e não será pedida de novo enquanto "
-            "estiver válida.")
-    tk.Label(root, text=hint, font=("Segoe UI", 10), fg=MUTED, bg=BG,
-             wraplength=340, justify="center").pack(padx=30, pady=(10, 10))
+    if expired:
+        tk.Label(root,
+                 text="Sua key expirou. Ative uma key nova para continuar.",
+                 font=("Segoe UI", 10), fg=MUTED, bg=BG,
+                 wraplength=340, justify="center").pack(padx=30,
+                                                        pady=(10, 10))
 
     key_entry = tk.Entry(root, width=34, bg=pal["INPUT_BG"], fg=FG,
                          insertbackground=ACCENT, relief="flat",
@@ -1889,7 +1982,7 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
                          highlightcolor=ACCENT,
                          disabledbackground=pal["INPUT_BG"],
                          disabledforeground=MUTED)
-    key_entry.pack(ipady=9, padx=34, fill="x")
+    key_entry.pack(ipady=9, padx=34, pady=(18, 0), fill="x")
     key_entry.focus_set()
 
     message = tk.Label(root, text="", font=("Segoe UI", 9), fg=ACCENT,
@@ -1904,6 +1997,7 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
     def set_controls(state: str) -> None:
         key_entry.config(state=state)
         activate_btn.config(state=state)
+        request_btn.config(state=state)
 
     def poll() -> None:
         # avança as etapas do texto enquanto a thread valida
@@ -1966,9 +2060,18 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
         cursor="hand2", font=("Segoe UI", 11, "bold"))
     activate_btn.pack(pady=(6, 2), padx=34, fill="x")
     key_entry.bind("<Return>", lambda _e: do_activate())
-    tk.Label(root, text=f"v{VERSION} · a key fica registrada neste PC",
-             font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(
-                 side="bottom", pady=12)
+
+    def do_request_key() -> None:
+        action, payload = open_discord_invite()
+        if action == "warn":
+            message.config(text=payload)
+
+    request_btn = tk.Button(
+        root, text="Solicite sua key", command=do_request_key,
+        bg=pal["BTN_BG"], fg=FG, activebackground=pal["BTN_ACTIVE"],
+        activeforeground=FG, disabledforeground=MUTED, relief="flat",
+        padx=22, pady=8, cursor="hand2", font=("Segoe UI", 10, "bold"))
+    request_btn.pack(pady=(6, 2), padx=34, fill="x")
     root.mainloop()
     return result["kind"], result["theme"]
 
@@ -2715,7 +2818,39 @@ def _launch_gui_once(theme_name: str) -> str | None:
             root.clipboard_clear(), root.clipboard_append(key_out.get()),
             status.config(text="Key copiada.")))
         btn(key_bar, "Histórico", show_history)
-        add_output(frame, "admin", height=13)
+
+        # link do Discord do botao "Solicite sua key" (tela de ativacao)
+        tk.Label(frame, text="💬 Link do Discord para solicitar key",
+                 font=("Segoe UI", 12, "bold"), fg=FG, bg=BG).pack(
+                     anchor="w", padx=6, pady=(12, 2))
+        tk.Label(frame, text="Abre no navegador pelo botão \"Solicite sua "
+                             "key\" da tela de ativação. Salvo neste PC; "
+                             "para os clientes verem, defina também a "
+                             "constante DISCORD_INVITE_URL antes de "
+                             "compilar/publicar.",
+                 font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
+                 justify="left").pack(anchor="w", padx=6, pady=(0, 4))
+        discord_bar = tk.Frame(frame, bg=BG)
+        discord_bar.pack(anchor="w", padx=2, pady=2)
+        discord_entry = tk.Entry(discord_bar, width=52, bg=INPUT_BG, fg=FG,
+                                 insertbackground=ACCENT, relief="flat",
+                                 font=("Consolas", 11))
+        discord_entry.insert(0, get_discord_invite_url())
+        discord_entry.pack(side="left", padx=4, ipady=6)
+
+        def do_save_discord() -> None:
+            try:
+                saved = save_discord_invite_url(discord_entry.get())
+            except ValueError as exc:
+                messagebox.showwarning(APP_NAME, str(exc))
+                return
+            discord_entry.delete(0, "end")
+            discord_entry.insert(0, saved)
+            status.config(text="Link do Discord salvo." if saved else
+                          "Link do Discord limpo (botão mostra aviso).")
+
+        btn(discord_bar, "Salvar link", do_save_discord)
+        add_output(frame, "admin", height=10)
         refresh_admin_log()
 
     for name in visible_pages(lic_status):

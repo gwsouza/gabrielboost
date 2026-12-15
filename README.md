@@ -189,7 +189,7 @@ git push origin main --tags
   originais e registro no log do Administrador. Simulação e "Reverter
   tudo" continuam acessíveis em cada página.
 - **Ativação por key (sem login/senha)**: ao abrir sem ativação válida,
-  o app abre uma **janelinha compacta de ativação** (420×520, centralizada,
+  o app abre uma **janelinha compacta de ativação** (420×470, centralizada,
   estilo tela de login) pedindo uma **key** no formato
   `GSB-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX` (payload assinado com
   HMAC-SHA256: tipo cliente/admin, duração, emissão e id). Key válida
@@ -208,6 +208,15 @@ git push origin main --tags
   de **1, 7, 30 e 365 dias** (e key admin, com confirmação), botão
   copiar e histórico local das keys geradas (id/tipo/validade — a key
   em si não fica guardada).
+- **Botão "Solicite sua key"** na tela de ativação (abaixo do Ativar):
+  abre no navegador o link do servidor de Discord. Para configurar:
+  no painel **Administrador** → "Link do Discord para solicitar key" →
+  cole o convite (ex.: `https://discord.gg/seu-servidor`) → **Salvar
+  link** (fica em `preferencias.json`, neste PC). Para os clientes
+  verem o link na instalação deles, defina também a constante
+  `DISCORD_INVITE_URL` em `gabriel_boost.py` antes de compilar/publicar
+  a release. Sem link configurado, o botão mostra o aviso "Link do
+  Discord ainda não configurado" em vez de abrir algo quebrado.
 - **Tema dark/white**: chave deslizante na barra superior (bolinha à
   esquerda com meia-lua = dark, à direita com sol = white, desliza
   animada ao clicar), preferência salva em
