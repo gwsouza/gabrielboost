@@ -1,4 +1,4 @@
-name: Compilar GabrielBoost (.exe Windows)
+name: Compilar GS Boost (.exe Windows)
 
 on:
   workflow_dispatch:
@@ -20,28 +20,40 @@ jobs:
         run: |
           pip install pytest
           python -m pytest tests -q
+      - name: Gerar ícone do app
+        run: python assets/make_icon.py
+      - name: Injetar segredo de assinatura das keys
+        shell: pwsh
+        env:
+          GSBOOST_SIGNING_SECRET: ${{ secrets.GSBOOST_SIGNING_SECRET }}
+        run: |
+          if (-not $env:GSBOOST_SIGNING_SECRET) {
+            throw "Secret GSBOOST_SIGNING_SECRET não cadastrado (Settings > Secrets and variables > Actions)."
+          }
+          $escaped = $env:GSBOOST_SIGNING_SECRET.Replace('\', '\\').Replace('"', '\"')
+          "SECRET = `"$escaped`"" | Out-File -Encoding utf8 _gsboost_secret.py
       - name: Compilar .exe (PyInstaller)
         run: |
           pip install pyinstaller
-          pyinstaller --onefile --windowed --name GabrielBoost gabriel_boost.py
+          pyinstaller --onefile --windowed --name GSBoost --icon assets/gsboost.ico --version-file version_info.txt --hidden-import _gsboost_secret gabriel_boost.py
       - name: Gerar manifesto de atualização (update.json)
         shell: pwsh
         run: |
           $version = (python gabriel_boost.py --version).Split()[-1]
-          $sha = (Get-FileHash dist/GabrielBoost.exe -Algorithm SHA256).Hash.ToLower()
+          $sha = (Get-FileHash dist/GSBoost.exe -Algorithm SHA256).Hash.ToLower()
           $manifest = @{
             version = $version
-            url = "https://github.com/${{ github.repository }}/releases/latest/download/GabrielBoost.exe"
+            url = "https://github.com/${{ github.repository }}/releases/latest/download/GSBoost.exe"
             sha256 = $sha
-            notes = "GabrielBoost $version"
+            notes = "GS Boost $version"
           } | ConvertTo-Json
           $manifest | Out-File -Encoding utf8 update.json
           Get-Content update.json
       - uses: actions/upload-artifact@v4
         with:
-          name: GabrielBoost-windows
+          name: GSBoost-windows
           path: |
-            dist/GabrielBoost.exe
+            dist/GSBoost.exe
             update.json
       - name: Publicar release (somente em tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -52,7 +64,7 @@ jobs:
           $ErrorActionPreference = "Continue"
           gh release view "${{ github.ref_name }}" *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload "${{ github.ref_name }}" dist/GabrielBoost.exe update.json --clobber
+            gh release upload "${{ github.ref_name }}" dist/GSBoost.exe update.json --clobber
           } else {
-            gh release create "${{ github.ref_name }}" dist/GabrielBoost.exe update.json --title "GabrielBoost ${{ github.ref_name }}" --generate-notes
+            gh release create "${{ github.ref_name }}" dist/GSBoost.exe update.json --title "GS Boost ${{ github.ref_name }}" --generate-notes
           }
