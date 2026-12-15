@@ -490,3 +490,281 @@ def test_discord_link_persistencia_e_sem_link(tmp_path, monkeypatch):
     # link salvo invalido no arquivo e ignorado (cai na constante/aviso)
     gb._save_preferences({"discord_invite_url": "nao-e-url"})
     assert gb.get_discord_invite_url() == "https://discord.gg/da-build"
+
+
+# --- Input Lag: estimativa honesta, gráfico e relatório limpo ---
+
+def test_latency_estimate_etapas_e_totais():
+    import gabriel_boost as gb
+    states = {"game_dvr_off": False, "mouse_accel_off": False,
+              "fullscreen_opt_off": True, "usb_selective_suspend_off": True,
+              "power_plan": True}
+    est = gb.latency_estimate(240, 240, fps=360, polling_hz=1000,
+                              states=states)
+    assert est["disponivel"]
+    etapas = {e["id"]: e for e in est["etapas"]}
+    assert etapas["mouse"]["atual_ms"] == 0.5        # meio intervalo 1000 Hz
+    assert etapas["jogo"]["atual_ms"] == round(1.5 * 1000 / 360, 2)
+    assert etapas["monitor"]["atual_ms"] == round(500 / 240, 2)
+    # só o Game DVR pendente conta margem; aceleração do mouse não é ms
+    assert etapas["margem"]["atual_ms"] == gb.INPUT_LAG_MARGIN_MS["game_dvr_off"]
+    assert etapas["margem"]["recomendado_ms"] == 0.0
+    assert est["total_atual_ms"] > est["total_recomendado_ms"]
+    assert est["diferenca_ms"] == round(
+        est["total_atual_ms"] - est["total_recomendado_ms"], 2)
+    assert "LDAT" in est["aviso"]  # estimativa, não medição
+
+
+def test_latency_estimate_hz_maximo_e_polling_baixo():
+    import gabriel_boost as gb
+    est = gb.latency_estimate(60, 240, fps=300, polling_hz=125, states={})
+    etapas = {e["id"]: e for e in est["etapas"]}
+    assert etapas["monitor"]["atual_ms"] == round(500 / 60, 2)
+    assert etapas["monitor"]["recomendado_ms"] == round(500 / 240, 2)
+    assert etapas["mouse"]["atual_ms"] == 4.0        # 500/125
+    assert etapas["mouse"]["recomendado_ms"] == 0.5  # recomenda 1000 Hz
+    # tudo pendente: margem soma os itens com ms (sem mouse_accel)
+    assert etapas["margem"]["atual_ms"] == round(
+        sum(gb.INPUT_LAG_MARGIN_MS.values()), 2)
+    # sem Hz detectado: sem estimativa, sem chute
+    sem_hz = gb.latency_estimate(None)
+    assert not sem_hz["disponivel"] and sem_hz["total_atual_ms"] is None
+
+
+def test_latency_chart_layout_proporcional():
+    import gabriel_boost as gb
+    est = gb.latency_estimate(240, 240, fps=360, polling_hz=1000,
+                              states={"game_dvr_off": True,
+                                      "fullscreen_opt_off": True,
+                                      "usb_selective_suspend_off": True,
+                                      "power_plan": True})
+    layout = gb.latency_chart_layout(est, 600)
+    atual = layout["atual"]
+    assert [s["id"] for s in atual] == ["mouse", "jogo", "monitor", "margem"]
+    assert atual[0]["x"] == 0.0
+    assert abs(sum(s["largura"] for s in atual) - 600) < 1.0
+    # segmentos encostam um no outro, sem buraco
+    for a, b in zip(atual, atual[1:]):
+        assert abs(a["x"] + a["largura"] - b["x"]) < 0.2
+    assert gb.latency_chart_layout({"disponivel": False}, 600)["atual"] == []
+
+
+def test_relatorio_input_lag_limpo():
+    import gabriel_boost as gb
+    data = gb.input_lag_data(
+        fps=360, polling_hz=1000,
+        states={"game_dvr_off": True, "mouse_accel_off": False,
+                "fullscreen_opt_off": None,
+                "usb_selective_suspend_off": False, "power_plan": True},
+        monitor={"hz_atual": 240, "hz_maximo": 240})
+    texto = data["relatorio"]
+    assert "240 Hz" in texto and "4,17 ms" in texto
+    assert "Estimativa atual" in texto and "LDAT" in texto
+    assert "✓  Game DVR" in texto
+    assert "✗  Aceleração do mouse" in texto
+    assert "?  Otimizações de tela cheia" in texto
+    assert texto.count("•") <= 3  # no máximo 3 recomendações
+    assert "Reflex" in texto
+    # relatório curto, sem JSON/textão técnico
+    assert "{" not in texto and len(texto.splitlines()) <= 20
+    assert len(data["recomendacoes"]) <= 3
+
+
+def test_input_lag_funcoes_sao_tweaks_existentes():
+    import gabriel_boost as gb
+    ids = {t.id for t in gb.STATIC_TWEAKS}
+    # dinâmico (fullscreen) depende do cs2.exe; os demais já existem
+    assert {"game_dvr_off", "mouse_accel_off",
+            "usb_selective_suspend_off"} <= ids
+    assert set(gb.INPUT_LAG_TWEAK_IDS) == {
+        "game_dvr_off", "mouse_accel_off", "fullscreen_opt_off",
+        "usb_selective_suspend_off"}
+    # categorias originais preservadas (toggle sincronizado entre páginas)
+    assert gb.TWEAK_CATEGORY["game_dvr_off"] == "Windows"
+    assert gb.TWEAK_CATEGORY["mouse_accel_off"] == "Mouse"
+
+
+# --- Modo máxima performance: sempre ligado, reaplicado ao abrir ---
+
+def test_perfil_maxima_performance_composicao():
+    import gabriel_boost as gb
+    assert set(gb.MAX_PERFORMANCE_TWEAK_IDS) == {
+        "game_mode", "game_dvr_off", "mouse_accel_off",
+        "gpu_preference_cs2", "fullscreen_opt_off",
+        "usb_selective_suspend_off"}
+    # experimentais/placebo de registro NÃO entram no automático
+    assert "hags" not in gb.MAX_PERFORMANCE_TWEAK_IDS
+    assert "network_throttling_off" not in gb.MAX_PERFORMANCE_TWEAK_IDS
+    plan = gb.max_performance_plan(
+        {"game_mode": True, "game_dvr_off": False},
+        power_active=False,
+        available_ids={"game_mode", "game_dvr_off", "mouse_accel_off",
+                       "usb_selective_suspend_off"})
+    assert plan["ja_ativos"] == ["game_mode"]
+    assert "game_dvr_off" in plan["aplicar"]
+    assert "power_plan" in plan["aplicar"]  # Desempenho Máximo sempre
+    # CS2 não encontrado: itens dele ficam indisponíveis, sem travar
+    assert set(plan["indisponiveis"]) == {"gpu_preference_cs2",
+                                          "fullscreen_opt_off"}
+
+
+def test_perfil_reaplicado_a_cada_abertura(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    states = {tid: False for tid in gb.MAX_PERFORMANCE_TWEAK_IDS}
+    power = {"active": False}
+
+    def fake_tweak(tweak_id, enabled):
+        states[tweak_id] = enabled
+        return []
+
+    def fake_power(enabled):
+        power["active"] = enabled
+        return []
+
+    def abrir():
+        return gb.apply_max_performance_profile(
+            states=dict(states), power_active=power["active"],
+            available_ids=set(gb.MAX_PERFORMANCE_TWEAK_IDS),
+            tweak_applier=fake_tweak, power_applier=fake_power)
+
+    primeira = abrir()
+    assert primeira["ativo"] and len(primeira["aplicados"]) == 7
+    assert "ATIVO" in primeira["mensagem"]
+    # segunda abertura sem mudança: nada reaplicado (idempotente)
+    assert abrir()["aplicados"] == []
+    # usuário desligou num toggle para teste / mudou fora do app:
+    states["game_dvr_off"] = False
+    power["active"] = False
+    terceira = abrir()
+    assert set(terceira["aplicados"]) == {"game_dvr_off", "power_plan"}
+    assert states["game_dvr_off"] and power["active"]
+    assert "MODO_MAXIMA_PERFORMANCE" in gb.read_admin_log()
+
+
+def test_perfil_falha_admin_avisa_sem_travar(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+    def sem_admin(tweak_id, enabled):
+        if tweak_id == "usb_selective_suspend_off":
+            raise PermissionError("Acesso negado (HKLM)")
+        return []
+
+    result = gb.apply_max_performance_profile(
+        states={}, power_active=True,
+        available_ids=set(gb.MAX_PERFORMANCE_TWEAK_IDS),
+        tweak_applier=sem_admin, power_applier=lambda enabled: [])
+    assert not result["ativo"]  # parcial
+    assert [f["id"] for f in result["falhas"]] == [
+        "usb_selective_suspend_off"]
+    assert "parcial" in result["mensagem"]
+    assert "administrador" in result["mensagem"]
+    # os demais itens foram aplicados mesmo com a falha
+    assert "game_mode" in result["aplicados"]
+
+
+# --- Benchmark: CSV CapFrameX/PresentMon, estatísticas e variação ---
+
+def test_benchmark_stats_lows():
+    import gabriel_boost as gb
+    # 990 quadros a 2,5 ms (400 FPS) + 10 quadros a 10 ms (100 FPS)
+    stats = gb.benchmark_stats([2.5] * 990 + [10.0] * 10)
+    assert stats["quadros"] == 1000
+    assert stats["low_1"] == 100.0    # 1% mais lentos = os 10 de 10 ms
+    assert stats["low_01"] == 100.0
+    assert 380 < stats["fps_medio"] < 400
+
+
+def test_parse_benchmark_csv_presentmon_e_capframex():
+    import gabriel_boost as gb
+    presentmon = "Application,MsBetweenPresents\n" + "\n".join(
+        ["cs2.exe,2.5"] * 990 + ["cs2.exe,10.0"] * 10)
+    stats = gb.parse_benchmark_csv(presentmon)
+    assert stats["low_1"] == 100.0 and stats["quadros"] == 1000
+    # CapFrameX com ponto e vírgula e decimal com vírgula
+    capframex = "TimeInSeconds;MsBetweenPresents\n" + "\n".join(
+        f"{i / 360:.3f};2,78" for i in range(360))
+    stats = gb.parse_benchmark_csv(capframex)
+    assert abs(stats["fps_medio"] - 359.7) < 1
+    # CSV de resumo já com as métricas
+    resumo = gb.parse_benchmark_csv(
+        "Avg FPS;1% Low;0.1% Low\n360,5;120,3;80,1")
+    assert resumo == {"fps_medio": 360.5, "low_1": 120.3,
+                      "low_01": 80.1, "quadros": None,
+                      "origem": "CSV (resumo)"}
+    import pytest
+    with pytest.raises(ValueError):
+        gb.parse_benchmark_csv("coluna,qualquer\n1,2")
+
+
+def test_benchmark_entrada_manual_e_historico(tmp_path, monkeypatch):
+    import pytest
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    rodada = gb.parse_benchmark_entry("antes", "360", "120,5", "80")
+    assert rodada["fps_medio"] == 360.0 and rodada["low_1"] == 120.5
+    with pytest.raises(ValueError):
+        gb.parse_benchmark_entry("x", "", "1", "1")
+    with pytest.raises(ValueError):
+        gb.parse_benchmark_entry("x", "100", "200", "50")  # low > média
+    gb.add_benchmark_round(rodada)
+    gb.add_benchmark_round(gb.parse_benchmark_entry("depois", 370, 125, 84))
+    rounds = gb.load_benchmarks()
+    assert [r["rotulo"] for r in rounds] == ["antes", "depois"]
+    assert "BENCHMARK_ADD" in gb.read_admin_log()
+    texto = gb.format_benchmark_history(rounds)
+    assert "1. antes" in texto and "Variação rodada 1 → 2" in texto
+
+
+def test_benchmark_variacao_e_ruido():
+    import gabriel_boost as gb
+    antes = {"fps_medio": 360.0, "low_1": 120.0, "low_01": 80.0}
+    ruido = gb.benchmark_variation(antes, {"fps_medio": 365.0,
+                                           "low_1": 121.0, "low_01": 81.0})
+    assert ruido["fps_medio"] == round(100 * 5 / 360, 2)  # +1,39%
+    assert "ruído" in ruido["leitura"]
+    ganho = gb.benchmark_variation(antes, {"fps_medio": 390.0,
+                                           "low_1": 132.0, "low_01": 88.0})
+    assert ganho["fps_medio"] > 2 and "acima do ruído" in ganho["leitura"]
+    layout = gb.benchmark_chart_layout(
+        [{"rotulo": "antes", **antes},
+         {"rotulo": "depois", "fps_medio": 390.0, "low_1": 132.0}],
+        max_width=600, max_height=140)
+    assert len(layout) == 4  # média + 1% low por rodada
+    assert max(b["altura"] for b in layout) == 140  # maior barra = teto
+    assert gb.benchmark_chart_layout([], 600, 140) == []
+
+
+def test_benchmark_na_sidebar_apos_visao_geral():
+    import gabriel_boost as gb
+    pages = gb.visible_pages({"ativa": True, "tipo": "cliente"})
+    assert pages[:2] == ["Visão geral", "Benchmark"]
+    assert "Administrador" not in pages
+
+
+def test_avisos_visao_geral_gentis():
+    from datetime import date
+    import gabriel_boost as gb
+    info = {"ram_velocidade_mhz": 2133, "ram_nominal_mhz": 3200,
+            "monitor_hz": 60, "monitor_hz_maximo": 240,
+            "conexao": "Wi-Fi", "cs2_encontrado": False,
+            "gpu_driver_data": "20240115000000.000000-180"}
+    notices = gb.build_home_notices(info, today=date(2026, 12, 15))
+    assert len(notices) == 5
+    assert all(n.startswith("Dica:") for n in notices)  # sem tom alarmante
+    assert any("XMP/DOCP" in n for n in notices)
+    assert any("240 Hz" in n for n in notices)
+    assert any("cabo" in n for n in notices)
+    assert any("CS2" in n for n in notices)
+    assert any("driver de vídeo" in n for n in notices)
+    # tudo certo (driver recente): nenhum aviso
+    ok_info = {"ram_velocidade_mhz": 3200, "ram_nominal_mhz": 3200,
+               "monitor_hz": 240, "monitor_hz_maximo": 240,
+               "conexao": "Cabo (Ethernet)", "cs2_encontrado": True,
+               "gpu_driver_data": "2026-11-01"}
+    assert gb.build_home_notices(ok_info, today=date(2026, 12, 15)) == []
+    # sem dados detectados: sem chute, sem aviso
+    assert gb.build_home_notices({}) == []
+    assert gb._driver_date_iso("20240912000000.000000-180") == "2024-09-12"
+    assert gb._driver_date_iso(None) is None

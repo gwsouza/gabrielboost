@@ -485,7 +485,11 @@ def apply_tweaks(selected_ids: set[str], dry_run: bool = False,
         for line in log:
             log_event("APLICAR", line)
     else:
+        # detalhe da simulação fica no log do Administrador (a página
+        # mostra só uma mensagem curta de status)
         log_event("SIMULAR", f"tweaks={sorted(selected_ids)} power_plan={include_power_plan}")
+        for line in log:
+            log_event("SIMULAR_DETALHE", line)
     return log
 
 
@@ -865,24 +869,241 @@ def input_lag_recommendations(hz: int | None, mouse_speed: Any,
     return recs
 
 
-def input_lag_report() -> dict:
-    hz = monitor_refresh_hz()
-    mouse = reg_read(RegValue("HKCU", r"Control Panel\Mouse", "MouseSpeed", None, "SZ"))
-    dvr = reg_read(RegValue("HKCU", r"System\GameConfigStore", "GameDVR_Enabled", None))
+# Funções da página Input Lag: os MESMOS tweaks das outras páginas
+# (estado único, toggle sincronizado), só reunidos pelo efeito em latência.
+INPUT_LAG_TWEAK_IDS = ("game_dvr_off", "mouse_accel_off",
+                       "fullscreen_opt_off", "usb_selective_suspend_off")
+
+# Margem ESTIMADA (ms) que cada otimização pendente pode custar. São valores
+# conservadores de modelo para o gráfico — não são medição. A aceleração do
+# mouse não entra: ela afeta consistência da mira, não latência.
+INPUT_LAG_MARGIN_MS = {
+    "game_dvr_off": 0.5,            # gravação em fundo disputando CPU/GPU
+    "fullscreen_opt_off": 0.3,      # caminho de apresentação do Windows
+    "usb_selective_suspend_off": 0.2,
+    "power_plan": 0.3,              # CPU em economia de energia
+}
+
+INPUT_LAG_EFFECTS = {
+    "game_dvr_off": "Sem gravação em segundo plano disputando CPU/GPU: "
+                    "menos fila e menos stutter no quadro.",
+    "mouse_accel_off": "Mira 1:1 e previsível. Não muda a latência em ms, "
+                       "mas tira a sensação de atraso na mira.",
+    "fullscreen_opt_off": "Apresentação direta do CS2, sem a camada extra "
+                          "do Windows. Efeito pequeno: teste A/B.",
+    "usb_selective_suspend_off": "Mouse/teclado USB nunca dormem por "
+                                 "economia de energia. Experimental, "
+                                 "exige admin e reinício.",
+    "power_plan": "CPU sem economia de energia: quadro mais consistente, "
+                  "menos variação de frametime.",
+}
+
+INPUT_LAG_ITEM_TITLES = {
+    "game_dvr_off": "Game DVR (gravação em fundo) desligado",
+    "mouse_accel_off": "Aceleração do mouse desligada",
+    "fullscreen_opt_off": "Otimizações de tela cheia do CS2 desativadas",
+    "usb_selective_suspend_off": "Suspensão seletiva de USB desligada",
+    "power_plan": "Plano de energia: Desempenho Máximo",
+}
+
+
+def format_ms(value: float | None) -> str:
+    """ms com vírgula decimal (pt-BR), ex.: 4,17 ms."""
+    if value is None:
+        return "?"
+    return f"{value:.2f}".replace(".", ",") + " ms"
+
+
+def _clamp_number(value: Any, default: float, low: float,
+                  high: float) -> float:
+    try:
+        number = float(str(value).replace(",", "."))
+    except (TypeError, ValueError):
+        return default
+    if number != number or number in (float("inf"), float("-inf")):
+        return default
+    return max(low, min(high, number))
+
+
+def latency_estimate(hz: int | None, hz_max: int | None = None,
+                     fps: float | None = None,
+                     polling_hz: float = 1000,
+                     states: dict[str, bool | None] | None = None) -> dict:
+    """Orçamento ESTIMADO de latência mouse -> jogo -> monitor (ms).
+
+    Não é medição: input lag de ponta a ponta (clique->pixel) só se mede
+    com hardware (ex.: LDAT, câmera de alta velocidade). O modelo soma:
+    - mouse: espera média de meio intervalo de polling (500/polling_hz);
+    - jogo: 1,5 quadro no FPS informado (amostragem média de meio quadro
+      + 1 quadro de renderização/fila);
+    - monitor: espera média de meio quadro no Hz atual (500/hz);
+    - margem das otimizações pendentes (INPUT_LAG_MARGIN_MS).
+    "Com recomendações": polling >= 1000 Hz, monitor no Hz máximo
+    detectado e margem zerada. O FPS não muda (não prometemos ganho).
+    """
+    states = states or {}
+    if not hz or hz <= 0:
+        return {"disponivel": False, "etapas": [], "total_atual_ms": None,
+                "total_recomendado_ms": None, "diferenca_ms": None,
+                "aviso": "Hz do monitor não detectado — sem estimativa."}
+    fps_used = _clamp_number(fps, float(hz), 30, 1000) if fps else float(hz)
+    polling_used = _clamp_number(polling_hz, 1000, 125, 8000)
+    hz_rec = max(int(hz), int(hz_max)) if hz_max else int(hz)
+    margin = sum(ms for tweak_id, ms in INPUT_LAG_MARGIN_MS.items()
+                 if states.get(tweak_id) is not True)
+    etapas = [
+        {"id": "mouse", "rotulo": "Mouse (polling)",
+         "atual_ms": round(500 / polling_used, 2),
+         "recomendado_ms": round(500 / max(polling_used, 1000), 2)},
+        {"id": "jogo", "rotulo": "Jogo (quadro/render)",
+         "atual_ms": round(1.5 * 1000 / fps_used, 2),
+         "recomendado_ms": round(1.5 * 1000 / fps_used, 2)},
+        {"id": "monitor", "rotulo": "Monitor (espera do quadro)",
+         "atual_ms": round(500 / hz, 2),
+         "recomendado_ms": round(500 / hz_rec, 2)},
+        {"id": "margem", "rotulo": "Margem das otimizações pendentes",
+         "atual_ms": round(margin, 2), "recomendado_ms": 0.0},
+    ]
+    total_atual = round(sum(e["atual_ms"] for e in etapas), 2)
+    total_rec = round(sum(e["recomendado_ms"] for e in etapas), 2)
     return {
-        "monitor_hz": hz,
-        "ms_por_quadro_no_hz_atual": round(1000 / hz, 2) if hz else None,
-        "aceleracao_mouse_windows": mouse,
-        "game_dvr": dvr,
-        "plano_energia_ativo": parse_active_power_scheme(
-            run(["powercfg", "/getactivescheme"])) if IS_WINDOWS else None,
-        "recomendacoes": input_lag_recommendations(hz, mouse, dvr),
-        "nao_fazemos": [
-            "alterar/injetar no processo do CS2",
-            "desativar Defender/antivírus",
-            "tweaks de kernel ou contorno de anticheat",
-        ],
+        "disponivel": True, "etapas": etapas,
+        "total_atual_ms": total_atual,
+        "total_recomendado_ms": total_rec,
+        "diferenca_ms": round(total_atual - total_rec, 2),
+        "hz": int(hz), "hz_recomendado": hz_rec,
+        "fps_usado": fps_used, "polling_usado": polling_used,
+        "aviso": "Estimativa — medição real exige hardware (ex.: LDAT).",
     }
+
+
+def latency_chart_layout(estimate: dict, max_width: float) -> dict:
+    """Geometria das barras empilhadas (atual x recomendado), testável."""
+    if not estimate.get("disponivel") or max_width <= 0:
+        return {"atual": [], "recomendado": [], "escala_ms": None}
+    escala = max(estimate["total_atual_ms"],
+                 estimate["total_recomendado_ms"], 0.01)
+    layout: dict[str, Any] = {"escala_ms": escala}
+    for key, field in (("atual", "atual_ms"),
+                       ("recomendado", "recomendado_ms")):
+        segments, x = [], 0.0
+        for etapa in estimate["etapas"]:
+            width = max_width * etapa[field] / escala
+            segments.append({"id": etapa["id"], "rotulo": etapa["rotulo"],
+                             "ms": etapa[field], "x": round(x, 1),
+                             "largura": round(width, 1)})
+            x += width
+        layout[key] = segments
+    return layout
+
+
+def input_lag_items(states: dict[str, bool | None], hz: int | None,
+                    hz_max: int | None) -> list[dict]:
+    """Itens ✓/✗/? que afetam a latência (mesmo estado dos toggles)."""
+    items: list[dict] = []
+    if hz and hz_max:
+        items.append({"id": "monitor_hz_max",
+                      "titulo": f"Monitor no Hz máximo ({hz} de {hz_max} Hz)",
+                      "status": _check_status(hz >= hz_max)})
+    else:
+        items.append({"id": "monitor_hz_max",
+                      "titulo": "Monitor no Hz máximo detectado",
+                      "status": "unknown"})
+    for tweak_id in (*INPUT_LAG_TWEAK_IDS, "power_plan"):
+        items.append({"id": tweak_id,
+                      "titulo": INPUT_LAG_ITEM_TITLES[tweak_id],
+                      "status": _check_status(states.get(tweak_id))})
+    return items
+
+
+def input_lag_clean_recommendations(data: dict) -> list[str]:
+    """No máximo 3 recomendações práticas, sem textão técnico."""
+    recs: list[str] = []
+    hz, hz_max = data.get("monitor_hz"), data.get("monitor_hz_maximo")
+    if hz and hz_max and hz < hz_max:
+        recs.append(f"Suba o monitor para {hz_max} Hz em Configurações > "
+                    "Tela > Taxa de atualização.")
+    recs.append("No CS2, NVIDIA Reflex em \"Ativado\" (depois teste "
+                "\"Ativado + Boost\") e V-Sync desligado; com G-Sync, "
+                "limite o FPS um pouco abaixo do Hz.")
+    if _clamp_number(data.get("polling_hz"), 1000, 125, 8000) < 1000:
+        recs.append("Polling do mouse em 1000 Hz ou mais no software "
+                    "do mouse — e, se der, cabo no lugar do Wi-Fi.")
+    else:
+        recs.append("Polling do mouse em 1000 Hz+ já está bom; se der, "
+                    "use cabo no lugar do Wi-Fi.")
+    return recs[:3]
+
+
+def format_latency_report(data: dict) -> str:
+    """Relatório limpo para o cliente: só o que é útil, sem textão."""
+    hz = data.get("monitor_hz")
+    estimate = data.get("estimativa") or latency_estimate(
+        hz, data.get("monitor_hz_maximo"), data.get("fps"),
+        data.get("polling_hz") or 1000, data.get("estados"))
+    lines = ["Input Lag — resumo"]
+    if hz:
+        lines.append(f"Monitor: {hz} Hz ({format_ms(1000 / hz)} por quadro)")
+    else:
+        lines.append("Monitor: Hz não detectado")
+    if estimate.get("disponivel"):
+        lines.append(
+            f"Estimativa atual: ~{format_ms(estimate['total_atual_ms'])}"
+            f"  ·  com recomendações: "
+            f"~{format_ms(estimate['total_recomendado_ms'])}")
+        lines.append("(estimativa mouse → jogo → monitor; medição real "
+                     "exige hardware, ex.: LDAT)")
+    lines.append("")
+    symbols = {"ok": "✓", "off": "✗", "unknown": "?"}
+    for item in input_lag_items(data.get("estados") or {}, hz,
+                                data.get("monitor_hz_maximo")):
+        lines.append(f"{symbols[item['status']]}  {item['titulo']}")
+    lines.append("")
+    lines.append("Recomendações:")
+    lines += [f"•  {rec}" for rec in input_lag_clean_recommendations(data)]
+    return "\n".join(lines)
+
+
+def input_lag_states() -> dict[str, bool | None]:
+    """Estado real das funções de latência (None = não detectável aqui)."""
+    states: dict[str, bool | None] = {tid: None
+                                      for tid in INPUT_LAG_TWEAK_IDS}
+    if IS_WINDOWS:
+        for tweak in all_tweaks():
+            if tweak.id in states:
+                states[tweak.id] = tweak_is_active(tweak)
+        states["power_plan"] = power_plan_is_active()
+    else:
+        states["power_plan"] = None
+    return states
+
+
+def input_lag_data(fps: float | None = None, polling_hz: float = 1000,
+                   states: dict[str, bool | None] | None = None,
+                   monitor: dict | None = None) -> dict:
+    monitor = monitor if monitor is not None else monitor_modes()
+    states = states if states is not None else input_lag_states()
+    data: dict[str, Any] = {
+        "monitor_hz": monitor.get("hz_atual"),
+        "monitor_hz_maximo": monitor.get("hz_maximo"),
+        "fps": fps, "polling_hz": polling_hz, "estados": states,
+    }
+    data["estimativa"] = latency_estimate(
+        data["monitor_hz"], data["monitor_hz_maximo"], fps, polling_hz,
+        states)
+    data["itens"] = input_lag_items(states, data["monitor_hz"],
+                                    data["monitor_hz_maximo"])
+    data["recomendacoes"] = input_lag_clean_recommendations(data)
+    data["relatorio"] = format_latency_report(data)
+    return data
+
+
+def input_lag_report(fps: float | None = None,
+                     polling_hz: float = 1000) -> dict:
+    data = input_lag_data(fps=fps, polling_hz=polling_hz)
+    hz = data["monitor_hz"]
+    data["ms_por_quadro_no_hz_atual"] = round(1000 / hz, 2) if hz else None
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -1089,6 +1310,60 @@ def monitor_modes() -> dict:
     return result
 
 
+def _driver_date_iso(value: Any) -> str | None:
+    """Data do driver (WMI '20240912000000.000000-180' ou ISO) -> AAAA-MM-DD."""
+    text = str(value or "").strip()
+    match = re.match(r"(\d{4})(\d{2})(\d{2})", text)
+    if match:
+        return "-".join(match.groups())
+    match = re.match(r"(\d{4})-(\d{2})-(\d{2})", text)
+    return "-".join(match.groups()) if match else None
+
+
+def build_home_notices(info: dict, today: Any = None) -> list[str]:
+    """Avisos gentis da Visão geral, a partir do diagnóstico real.
+
+    Tom de dica, sem alarme: só entra o que foi detectado de verdade
+    (sem dado = sem aviso). Lista vazia = PC bem configurado.
+    """
+    notices: list[str] = []
+    ram_speed, ram_nominal = (info.get("ram_velocidade_mhz"),
+                              info.get("ram_nominal_mhz"))
+    if ram_speed and ram_nominal and ram_speed < ram_nominal - 1:
+        notices.append(
+            f"Dica: sua RAM está rodando a {ram_speed} MHz de "
+            f"{ram_nominal} MHz nominais. Ativar o XMP/DOCP na BIOS "
+            "costuma ser um ganho fácil de FPS.")
+    hz, hz_max = info.get("monitor_hz"), info.get("monitor_hz_maximo")
+    if hz and hz_max and hz < hz_max:
+        notices.append(
+            f"Dica: seu monitor está em {hz} Hz, mas suporta {hz_max} Hz. "
+            "Ajuste em Configurações > Tela > Taxa de atualização.")
+    if str(info.get("conexao") or "").startswith("Wi-Fi"):
+        notices.append(
+            "Dica: você está no Wi-Fi. Para jogar, o cabo de rede tende "
+            "a ter menos jitter (variação de ping).")
+    if info.get("cs2_encontrado") is False:
+        notices.append(
+            "Dica: não encontrei o CS2 neste PC. Se ele estiver "
+            "instalado, confira a biblioteca da Steam — as funções da "
+            "página CS2 ficam indisponíveis sem ele.")
+    driver_date = _driver_date_iso(info.get("gpu_driver_data"))
+    if driver_date:
+        from datetime import date
+        try:
+            installed = date.fromisoformat(driver_date)
+            reference = today or date.today()
+            if (reference - installed).days > 180:
+                notices.append(
+                    "Dica: seu driver de vídeo é de "
+                    f"{installed.strftime('%d/%m/%Y')}. Vale atualizar "
+                    "no site/app da fabricante quando der.")
+        except ValueError:
+            pass
+    return notices
+
+
 def normalize_pc_info(raw: Any, monitor: dict | None = None,
                       conexao: str | None = None,
                       cs2_encontrado: bool | None = None) -> dict:
@@ -1120,6 +1395,7 @@ def normalize_pc_info(raw: Any, monitor: dict | None = None,
         "cpu_threads": _int(cpu.get("NumberOfLogicalProcessors")),
         "gpu": gpu.get("Name"),
         "gpu_driver": gpu.get("DriverVersion"),
+        "gpu_driver_data": _driver_date_iso(gpu.get("DriverDate")),
         "ram_total_gb": round(total_bytes / (1024 ** 3)) if total_bytes else None,
         "ram_velocidade_mhz": min([s for s in speeds if s], default=None),
         "ram_nominal_mhz": min([s for s in nominal if s], default=None),
@@ -1142,7 +1418,7 @@ def pc_info() -> dict:
                                  "Desconhecida", False)
     raw = powershell_json(
         "$cpu=Get-CimInstance Win32_Processor | Select-Object -First 1 Name,NumberOfCores,NumberOfLogicalProcessors;"
-        "$gpu=Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion;"
+        "$gpu=Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,DriverDate;"
         "$ram=Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity,Speed,ConfiguredClockSpeed;"
         "$os=Get-CimInstance Win32_OperatingSystem | Select-Object Caption,BuildNumber;"
         "$board=Get-CimInstance Win32_BaseBoard | Select-Object Manufacturer,Product;"
@@ -1247,6 +1523,8 @@ def set_tweak(tweak_id: str, enabled: bool) -> list[str]:
             lines.append("Alterações de registro só acontecem no Windows.")
     log_event("TOGGLE_ON" if enabled else "TOGGLE_OFF",
               f"{tweak_id} :: {tweak.title}")
+    for line in lines:
+        log_event("DETALHE", line)
     return lines
 
 
@@ -1259,8 +1537,348 @@ def set_power_plan(enabled: bool) -> list[str]:
         if IS_WINDOWS:
             run(["powercfg", "/setactive", str(original)])
     log_event("TOGGLE_ON" if enabled else "TOGGLE_OFF", "power_plan")
+    for line in lines:
+        log_event("DETALHE", line)
     return lines
 
+
+# ---------------------------------------------------------------------------
+# Modo máxima performance: premissa do otimizador, sempre ligado.
+# Aplicado automaticamente a cada abertura do app (após a ativação):
+# se algo tiver sido alterado fora do app (ou desligado num toggle para
+# teste), a próxima abertura reaplica o perfil. Consumo de energia não é
+# critério aqui — é um otimizador para jogar. Experimentais/placebo de
+# registro (HAGS, NetworkThrottlingIndex) NÃO entram no automático:
+# continuam manuais, um de cada vez, com benchmark A/B.
+# ---------------------------------------------------------------------------
+
+MAX_PERFORMANCE_TWEAK_IDS = (
+    "game_mode",                    # Game Mode ligado
+    "game_dvr_off",                 # gravação em fundo desligada
+    "mouse_accel_off",              # aceleração do mouse desligada
+    "gpu_preference_cs2",           # CS2 na GPU dedicada (se encontrado)
+    "fullscreen_opt_off",           # otimizações de tela cheia off (idem)
+    "usb_selective_suspend_off",    # USB sem suspensão seletiva (admin)
+)
+# + plano de energia Desempenho Máximo ("power_plan"), tratado à parte.
+
+
+def max_performance_plan(states: dict[str, bool | None],
+                         power_active: bool | None,
+                         available_ids: set[str] | None = None) -> dict:
+    """O que o perfil precisa aplicar, dado o estado atual detectado."""
+    aplicar, ja_ativos, indisponiveis = [], [], []
+    for tweak_id in MAX_PERFORMANCE_TWEAK_IDS:
+        if available_ids is not None and tweak_id not in available_ids:
+            indisponiveis.append(tweak_id)  # ex.: CS2 não encontrado
+        elif states.get(tweak_id) is True:
+            ja_ativos.append(tweak_id)
+        else:
+            aplicar.append(tweak_id)
+    if power_active is True:
+        ja_ativos.append("power_plan")
+    else:
+        aplicar.append("power_plan")
+    return {"aplicar": aplicar, "ja_ativos": ja_ativos,
+            "indisponiveis": indisponiveis}
+
+
+def apply_max_performance_profile(
+        states: dict[str, bool | None] | None = None,
+        power_active: bool | None = None,
+        available_ids: set[str] | None = None,
+        tweak_applier=None, power_applier=None) -> dict:
+    """Garante o perfil de máxima performance (idempotente, com backup
+    pelos mesmos caminhos dos toggles). Falha num item (ex.: exige admin)
+    vira aviso no resultado/log — nunca trava a abertura do app."""
+    if states is None or available_ids is None:
+        tweaks = all_tweaks()
+        if available_ids is None:
+            available_ids = {t.id for t in tweaks}
+        if states is None:
+            states = {t.id: (tweak_is_active(t) if IS_WINDOWS else None)
+                      for t in tweaks}
+    if power_active is None:
+        power_active = power_plan_is_active() if IS_WINDOWS else None
+    plan = max_performance_plan(states, power_active, available_ids)
+    result: dict[str, Any] = {**plan, "aplicados": [], "falhas": []}
+    if not IS_WINDOWS and tweak_applier is None and power_applier is None:
+        result["ativo"] = False
+        result["mensagem"] = ("Modo máxima performance: não aplicado "
+                              "(só roda no Windows).")
+        return result
+    tweak_applier = tweak_applier or set_tweak
+    power_applier = power_applier or set_power_plan
+    for tweak_id in plan["aplicar"]:
+        try:
+            if tweak_id == "power_plan":
+                power_applier(True)
+            else:
+                tweak_applier(tweak_id, True)
+            result["aplicados"].append(tweak_id)
+        except Exception as exc:  # ex.: HKLM sem admin — avisa, não trava
+            result["falhas"].append({"id": tweak_id, "erro": str(exc)})
+    result["ativo"] = not result["falhas"]
+    result["mensagem"] = max_performance_status_text(result)
+    log_event("MODO_MAXIMA_PERFORMANCE",
+              f"aplicados={result['aplicados']} "
+              f"ja_ativos={result['ja_ativos']} "
+              f"indisponiveis={result['indisponiveis']} "
+              f"falhas={result['falhas']}")
+    return result
+
+
+def max_performance_status_text(result: dict) -> str:
+    """Status curto para a Visão geral."""
+    if result.get("falhas"):
+        ids = ", ".join(f["id"] for f in result["falhas"])
+        return (f"⚡ Modo máxima performance: ATIVO (parcial — não deu "
+                f"para aplicar: {ids}; pode exigir executar como "
+                f"administrador). Reaplicado a cada abertura.")
+    return ("⚡ Modo máxima performance: ATIVO — reaplicado a cada "
+            "abertura; os toggles servem para teste e voltam ao máximo "
+            "ao reabrir o app.")
+
+
+
+# ---------------------------------------------------------------------------
+# Benchmark: registro de rodadas (FPS médio, 1% low, 0.1% low)
+# Entrada manual ou importação de CSV do CapFrameX/PresentMon (sem
+# dependências). Histórico local em benchmarks.json. Aviso honesto:
+# diferença menor que ~2% pode ser só variação normal entre rodadas —
+# o protocolo é 3 rodadas antes e 3 depois, comparando a mediana.
+# ---------------------------------------------------------------------------
+
+BENCHMARK_NOISE_PCT = 2.0
+
+
+def benchmark_file() -> Path:
+    return app_data_dir() / "benchmarks.json"
+
+
+def _parse_float_br(value: Any) -> float | None:
+    """Float de texto pt-BR/en-US: '360,5', '1.234,5', '360.5', '12%'."""
+    text = str(value or "").strip().replace("%", "").replace(" ", "")
+    if not text:
+        return None
+    if "," in text and "." in text:
+        text = text.replace(".", "").replace(",", ".")
+    elif "," in text:
+        text = text.replace(",", ".")
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def benchmark_stats(frametimes_ms: list[float]) -> dict:
+    """FPS médio e lows a partir dos frametimes (ms) de uma captura.
+
+    1% low = FPS médio dos 1% quadros mais lentos (maiores frametimes);
+    idem 0.1%. É a definição usada por CapFrameX/PresentMon.
+    """
+    times = [t for t in frametimes_ms if 0 < t <= 1000]
+    if not times:
+        raise ValueError("Nenhum frametime válido no arquivo.")
+    slowest = sorted(times, reverse=True)
+
+    def low(fraction: float) -> float:
+        count = max(1, int(len(times) * fraction + 0.999999))
+        return round(1000 / statistics.fmean(slowest[:count]), 1)
+
+    return {"fps_medio": round(1000 / statistics.fmean(times), 1),
+            "low_1": low(0.01), "low_01": low(0.001),
+            "quadros": len(times)}
+
+
+_FRAMETIME_COLUMNS = {"msbetweenpresents", "frametime", "frametimems",
+                      "msframetime", "msbetweenframes", "frametimes",
+                      "msbetweenpresent"}
+_FPS_COLUMNS = {"fps", "framerate", "currentfps", "instantfps"}
+_AVG_COLUMNS = {"avgfps", "fpsmedio", "averagefps", "fpsavg", "mediafps"}
+_LOW1_COLUMNS = {"1low", "p1low", "onepercentlow", "low1", "1percentlow"}
+_LOW01_COLUMNS = {"01low", "p01low", "zeropointonepercentlow", "low01",
+                  "01percentlow"}
+
+
+def parse_benchmark_csv(text: str) -> dict:
+    """Lê CSV do CapFrameX/PresentMon (frametimes por quadro) ou um CSV
+    de resumo (uma linha com FPS médio/1% low/0.1% low). Sem dependências:
+    detecta o separador (, ; ou tab) e aceita decimal com vírgula."""
+    import csv as _csv
+    import io as _io
+
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    if len(lines) < 2:
+        raise ValueError("CSV vazio ou sem linhas de dados.")
+    delimiter = max([",", ";", "\t"], key=lambda d: lines[0].count(d))
+    reader = _csv.DictReader(_io.StringIO("\n".join(lines)),
+                             delimiter=delimiter)
+    if not reader.fieldnames:
+        raise ValueError("CSV sem cabeçalho reconhecível.")
+
+    def normalize(name: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+    columns = {normalize(name): name for name in reader.fieldnames if name}
+    rows = list(reader)
+
+    def cell(row: dict, keys: set[str]) -> float | None:
+        for key in keys:
+            if key in columns:
+                value = _parse_float_br(row.get(columns[key]))
+                if value is not None:
+                    return value
+        return None
+
+    # CSV de resumo: uma linha já com as três métricas
+    for row in rows:
+        avg, low1, low01 = (cell(row, _AVG_COLUMNS), cell(row, _LOW1_COLUMNS),
+                            cell(row, _LOW01_COLUMNS))
+        if avg and low1:
+            return {"fps_medio": round(avg, 1), "low_1": round(low1, 1),
+                    "low_01": round(low01, 1) if low01 else None,
+                    "quadros": None, "origem": "CSV (resumo)"}
+
+    frametimes: list[float] = []
+    for row in rows:
+        ms = cell(row, _FRAMETIME_COLUMNS)
+        if ms is None:
+            fps = cell(row, _FPS_COLUMNS)
+            ms = 1000 / fps if fps else None
+        if ms:
+            frametimes.append(ms)
+    if not frametimes:
+        raise ValueError("Não achei coluna de frametime/FPS no CSV "
+                         "(esperado CapFrameX/PresentMon).")
+    stats = benchmark_stats(frametimes)
+    stats["origem"] = "CSV (CapFrameX/PresentMon)"
+    return stats
+
+
+def parse_benchmark_entry(rotulo: str, fps: Any, low_1: Any,
+                          low_01: Any) -> dict:
+    """Valida uma rodada digitada manualmente."""
+    values = {"fps_medio": _parse_float_br(fps),
+              "low_1": _parse_float_br(low_1),
+              "low_01": _parse_float_br(low_01)}
+    if not values["fps_medio"] or values["fps_medio"] <= 0:
+        raise ValueError("Informe o FPS médio da rodada (ex.: 360).")
+    for key in ("low_1", "low_01"):
+        if values[key] is not None and not 0 < values[key] <= values["fps_medio"]:
+            raise ValueError("1% low / 0.1% low devem ser menores ou "
+                             "iguais ao FPS médio.")
+    return {"rotulo": (rotulo or "").strip() or "rodada",
+            **{k: (round(v, 1) if v is not None else None)
+               for k, v in values.items()},
+            "quadros": None, "origem": "manual"}
+
+
+def load_benchmarks() -> list[dict]:
+    try:
+        data = json.loads(benchmark_file().read_text(encoding="utf-8"))
+        return [r for r in data if isinstance(r, dict)] \
+            if isinstance(data, list) else []
+    except (ValueError, OSError):
+        return []
+
+
+def save_benchmarks(rounds: list[dict]) -> None:
+    benchmark_file().write_text(json.dumps(rounds, indent=2,
+                                           ensure_ascii=False),
+                                encoding="utf-8")
+
+
+def add_benchmark_round(round_data: dict) -> list[dict]:
+    rounds = load_benchmarks()
+    entry = dict(round_data)
+    entry.setdefault("criado_em", time.strftime("%Y-%m-%d %H:%M:%S"))
+    rounds.append(entry)
+    save_benchmarks(rounds)
+    log_event("BENCHMARK_ADD",
+              f"{entry.get('rotulo')} fps={entry.get('fps_medio')} "
+              f"1%low={entry.get('low_1')} 0.1%low={entry.get('low_01')} "
+              f"origem={entry.get('origem')}")
+    return rounds
+
+
+def benchmark_variation(before: dict, after: dict) -> dict:
+    """Variação % entre duas rodadas + leitura honesta do ruído."""
+    result: dict[str, Any] = {}
+    for key in ("fps_medio", "low_1", "low_01"):
+        a, b = before.get(key), after.get(key)
+        result[key] = (round(100 * (b - a) / a, 2)
+                       if a and b else None)
+    avg = result["fps_medio"]
+    if avg is None:
+        result["leitura"] = "Sem FPS médio nas duas rodadas para comparar."
+    elif abs(avg) < BENCHMARK_NOISE_PCT:
+        result["leitura"] = (f"Variação de {avg:+.2f}% no FPS médio: dentro "
+                             "do ruído provável (~2%). Rode 3x de cada lado "
+                             "e compare a mediana antes de concluir.")
+    elif avg > 0:
+        result["leitura"] = (f"FPS médio {avg:+.2f}%: acima do ruído "
+                             "provável (~2%). Confirme com 3 rodadas de "
+                             "cada lado (mediana).")
+    else:
+        result["leitura"] = (f"FPS médio {avg:+.2f}%: queda acima do ruído "
+                             "provável (~2%). Confirme com 3 rodadas de "
+                             "cada lado (mediana) e reverta se persistir.")
+    return result
+
+
+def benchmark_chart_layout(rounds: list[dict], max_width: float,
+                           max_height: float) -> list[dict]:
+    """Barras agrupadas (FPS médio + 1% low por rodada), testável."""
+    shown = rounds[-8:]
+    if not shown or max_width <= 0 or max_height <= 0:
+        return []
+    scale = max(max(r.get("fps_medio") or 0, r.get("low_1") or 0)
+                for r in shown) or 1
+    group_w = max_width / len(shown)
+    bar_w = min(34.0, group_w * 0.32)
+    bars = []
+    for index, round_data in enumerate(shown):
+        center = group_w * index + group_w / 2
+        for offset, key in ((-bar_w - 2, "fps_medio"), (2, "low_1")):
+            value = round_data.get(key) or 0
+            height = max_height * value / scale
+            bars.append({"rotulo": round_data.get("rotulo", "rodada"),
+                         "metrica": key, "valor": value,
+                         "x": round(center + offset, 1),
+                         "largura": round(bar_w, 1),
+                         "altura": round(height, 1),
+                         "centro_grupo": round(center, 1)})
+    return bars
+
+
+def format_benchmark_history(rounds: list[dict],
+                             compare: tuple[int, int] | None = None) -> str:
+    if not rounds:
+        return ("Nenhuma rodada registrada ainda.\n"
+                "Protocolo: 3 rodadas antes, 3 depois, mesma cena/config.")
+    lines = []
+    for index, r in enumerate(rounds, 1):
+        lines.append(
+            f"{index}. {r.get('rotulo', 'rodada')} — "
+            f"FPS médio {r.get('fps_medio') or '?'} · "
+            f"1% low {r.get('low_1') or '?'} · "
+            f"0.1% low {r.get('low_01') or '?'}"
+            + (f" · {r['quadros']} quadros" if r.get("quadros") else "")
+            + f" ({r.get('origem', 'manual')})")
+    a, b = compare if compare else (1, len(rounds))
+    if len(rounds) >= 2 and 1 <= a <= len(rounds) and 1 <= b <= len(rounds) \
+            and a != b:
+        variation = benchmark_variation(rounds[a - 1], rounds[b - 1])
+        lines.append("")
+        lines.append(f"Variação rodada {a} → {b}: "
+                     f"FPS médio {variation['fps_medio']:+.2f}% · "
+                     f"1% low {variation['low_1']:+.2f}%"
+                     if variation["low_1"] is not None else
+                     f"Variação rodada {a} → {b}: "
+                     f"FPS médio {variation['fps_medio']:+.2f}%")
+        lines.append(variation["leitura"])
+    return "\n".join(lines)
 
 # ---------------------------------------------------------------------------
 # Licenciamento por key (assinada, validação offline) + temas
@@ -1495,7 +2113,8 @@ def license_label(status: dict) -> str:
 
 def visible_pages(status: dict) -> list[str]:
     """Páginas da sidebar: Administrador só para key admin."""
-    pages = ["Visão geral", "Windows", "Registro", "Mouse", "CS2",
+    pages = ["Visão geral", "Benchmark", "Windows", "Registro",
+             "Mouse", "CS2",
              "Rede", "Input Lag"]
     if status.get("ativa") and status.get("tipo") == "admin":
         pages.append("Administrador")
@@ -2144,6 +2763,10 @@ def _launch_gui_once(theme_name: str) -> str | None:
     INPUT_BG = pal["INPUT_BG"]
     restart: dict[str, str | None] = {"theme": None}
     lic_status = license_status()
+    # Premissa do otimizador: máxima performance sempre ligada, garantida
+    # a cada abertura (antes de montar a tela, para os toggles já
+    # refletirem o perfil). Falha parcial vira aviso, nunca trava.
+    max_perf_result = apply_max_performance_profile()
 
     root = tk.Tk()
     root.title(f"{APP_NAME} {VERSION}")
@@ -2152,9 +2775,13 @@ def _launch_gui_once(theme_name: str) -> str | None:
     root.configure(bg=BG)
 
     outputs: dict[str, scrolledtext.ScrolledText] = {}
+    page_status: dict[str, tk.Label] = {}
     pages: dict[str, tk.Frame] = {}
     nav_buttons: dict[str, tk.Canvas] = {}
-    toggles: dict[str, Any] = {}
+    # um tweak pode aparecer em duas páginas (ex.: Game DVR em Windows e
+    # Input Lag): várias instâncias de toggle, um estado só, sincronizadas
+    toggles: dict[str, list[Any]] = {}
+    state_change_callbacks: list[Any] = []
 
     # ---- cabeçalho ----
     header = tk.Frame(root, bg=BG)
@@ -2200,14 +2827,47 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     def refresh_admin_log() -> None:
         if "admin" in outputs:
+            previous_status = status.cget("text")
             show("admin", read_admin_log())
+            status.config(text=previous_status)
 
     def show(key: str, text: str) -> None:
+        """Caixa de saída: só Rede, Input Lag e Administrador têm uma."""
         out = outputs.get(key)
         if out is not None:
             out.delete("1.0", "end")
             out.insert("end", text)
         status.config(text=(text.splitlines()[0][:110] if text else "Pronto."))
+
+    def page_message(key: str, text: str) -> None:
+        """Feedback curto na própria página (sem painel tipo cmd);
+        o detalhe completo fica no log do Administrador."""
+        label = page_status.get(key)
+        if label is not None:
+            label.config(text=text)
+        status.config(text=text[:110])
+
+    def add_page_status(frame: tk.Frame, key: str) -> None:
+        label = tk.Label(frame, text="Pronto. O detalhe de cada ação fica "
+                                     "no log do Administrador.",
+                         font=("Segoe UI", 9), fg=FG,
+                         bg=CARD, padx=12, pady=8, wraplength=720,
+                         justify="left", anchor="w")
+        label.pack(fill="x", padx=4, pady=(2, 6))
+        page_status[key] = label
+
+    def toggle_state(tweak_id: str, default: bool = False) -> bool:
+        instances = toggles.get(tweak_id) or []
+        return instances[0].state if instances else default
+
+    def sync_toggles(tweak_id: str, value: bool, source=None) -> None:
+        for instance in toggles.get(tweak_id, []):
+            if instance is not source:
+                instance.set_state(value)
+
+    def notify_state_change() -> None:
+        for callback in state_change_callbacks:
+            callback()
 
     def rounded_card(parent: tk.Frame, height: int = 76) -> tk.Canvas:
         canvas = tk.Canvas(parent, height=height, bg=BG, highlightthickness=0)
@@ -2253,7 +2913,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
                               smooth=True, fill=fill, outline="")
         if active:
             canvas.create_rectangle(0, 8, 3, h - 8, fill=ACCENT, outline="")
-        icons = {"Visão geral": "◉", "Windows": "▦", "Registro": "⌘",
+        icons = {"Visão geral": "◉", "Benchmark": "📊", "Windows": "▦", "Registro": "⌘",
                  "Mouse": "◎", "CS2": "🎯", "Rede": "🌐", "Input Lag": "⏱",
                  "Administrador": "🔒"}
         canvas.create_text(16, h // 2, text=icons.get(name, "•"), anchor="w",
@@ -2396,7 +3056,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
             if not ok:
                 self.set_state(not new_value)
 
-    def tweak_card(frame: tk.Frame, tweak: Tweak, key: str) -> None:
+    def tweak_card(frame: tk.Frame, tweak: Tweak, key: str,
+                   description: str | None = None) -> None:
         card = rounded_card(frame, height=84)
         tags = tweak.evidence
         if tweak.needs_admin:
@@ -2405,33 +3066,89 @@ def _launch_gui_once(theme_name: str) -> str | None:
             tags += " · reiniciar"
         card.create_text(18, 16, anchor="nw", text=tweak.title, fill=FG,
                          font=("Segoe UI", 10, "bold"))
-        card.create_text(18, 38, anchor="nw", text=tweak.description,
+        card.create_text(18, 38, anchor="nw",
+                         text=description or tweak.description,
                          fill=MUTED, font=("Segoe UI", 8), width=560)
         card.create_text(18, 66, anchor="nw", text=f"evidência: {tags}",
                          fill=ACCENT2, font=("Segoe UI", 8, "bold"))
+        instance: dict[str, Any] = {}
 
         def on_change(enabled: bool) -> bool:
             if enabled and tweak.needs_admin and not messagebox.askyesno(
                     APP_NAME, f"'{tweak.title}' exige executar o app como "
                               "administrador e reiniciar o PC. Continuar?"):
                 return False
-            lines = set_tweak(tweak.id, enabled)
-            show(key, "\n".join(lines))
+            set_tweak(tweak.id, enabled)
+            sync_toggles(tweak.id, enabled, source=instance.get("toggle"))
+            msg = (f"{'Ligado' if enabled else 'Desligado'}: {tweak.title}."
+                   + (" Reinicie o PC para valer."
+                      if tweak.needs_reboot else "")
+                   + " Detalhes no log do Administrador.")
+            page_message(key, msg)
             refresh_admin_log()
+            notify_state_change()
             return True
 
         def place_toggle(_event=None) -> None:
-            if tweak.id in toggles:
-                t = toggles[tweak.id]
+            if "toggle" in instance:
+                t = instance["toggle"]
                 t.x = max(620, card.winfo_width() - 84)
                 t.draw()
             else:
-                toggles[tweak.id] = Toggle(
+                existing = toggles.get(tweak.id) or []
+                initial = (existing[0].state if existing else
+                           tweak_is_active(tweak) if IS_WINDOWS
+                           else tweak.default)
+                toggle = Toggle(
                     card, max(620, card.winfo_width() - 84), 28,
-                    tweak_is_active(tweak) if IS_WINDOWS else tweak.default,
-                    on_change)
+                    initial, on_change)
+                instance["toggle"] = toggle
+                toggles.setdefault(tweak.id, []).append(toggle)
 
         card.bind("<Configure>", place_toggle, add="+")
+
+    def power_card(frame: tk.Frame, key: str,
+                   description: str | None = None) -> None:
+        card = rounded_card(frame, height=84)
+        card.create_text(18, 16, anchor="nw",
+                         text="Plano de energia: Desempenho Máximo", fill=FG,
+                         font=("Segoe UI", 10, "bold"))
+        card.create_text(18, 38, anchor="nw", width=560, fill=MUTED,
+                         font=("Segoe UI", 8),
+                         text=description or
+                         "Reduz economia de energia da CPU. Pode aumentar "
+                         "consumo/temperatura em idle.")
+        card.create_text(18, 66, anchor="nw", text="evidência: média",
+                         fill=ACCENT2, font=("Segoe UI", 8, "bold"))
+        instance: dict[str, Any] = {}
+
+        def power_change(enabled: bool) -> bool:
+            set_power_plan(enabled)
+            sync_toggles("power_plan", enabled,
+                         source=instance.get("toggle"))
+            page_message(key, f"{'Ligado' if enabled else 'Desligado'}: "
+                              "plano de energia Desempenho Máximo. "
+                              "Detalhes no log do Administrador.")
+            refresh_admin_log()
+            notify_state_change()
+            return True
+
+        def place_power(_event=None) -> None:
+            if "toggle" in instance:
+                t = instance["toggle"]
+                t.x = max(620, card.winfo_width() - 84)
+                t.draw()
+            else:
+                existing = toggles.get("power_plan") or []
+                initial = (existing[0].state if existing else
+                           power_plan_is_active() if IS_WINDOWS else True)
+                toggle = Toggle(
+                    card, max(620, card.winfo_width() - 84), 28,
+                    initial, power_change)
+                instance["toggle"] = toggle
+                toggles.setdefault("power_plan", []).append(toggle)
+
+        card.bind("<Configure>", place_power, add="+")
 
     def category_page(name: str, key: str, intro: str | None = None) -> list[str]:
         frame = make_page(name)
@@ -2448,33 +3165,48 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 tweak_card(frame, tweak, key)
         return ids
 
+    def simulate_selected(ids: list[str], key: str) -> None:
+        selected = {i for i in ids if toggle_state(i)}
+        lines = apply_tweaks(selected, dry_run=True,
+                             include_power_plan=False)
+        page_message(key, f"Simulação concluída: {len(selected)} "
+                          f"modificação(ões) selecionada(s), nada foi "
+                          f"alterado. Detalhes no log do Administrador.")
+        refresh_admin_log()
+
+    def revert_all_feedback(key: str) -> None:
+        if not messagebox.askyesno(APP_NAME, "Reverter todas as "
+                                             "alterações usando o backup?"):
+            return
+        restore_all()
+        refresh_toggles()
+        page_message(key, "Alterações revertidas pelo backup. Na próxima "
+                          "abertura o Modo máxima performance reaplica o "
+                          "perfil. Detalhes no log do Administrador.")
+        refresh_admin_log()
+        notify_state_change()
+
     def page_actions(frame: tk.Frame, ids: list[str], key: str,
                      extra=None) -> None:
+        """Ações sem painel tipo cmd: feedback curto na própria página."""
         bar = tk.Frame(frame, bg=BG)
         bar.pack(anchor="w", padx=2, pady=6)
         btn(bar, "Simular selecionados (ON)",
-            lambda: show(key, "\n".join(apply_tweaks(
-                {i for i in ids if toggles[i].state}, dry_run=True,
-                include_power_plan=False))))
-        btn(bar, "Reverter tudo (backup)", lambda: (
-            messagebox.askyesno(APP_NAME, "Reverter todas as alterações "
-                                          "usando o backup?")
-            and (show(key, "\n".join(restore_all())), refresh_toggles(),
-                 refresh_admin_log())))
+            lambda: simulate_selected(ids, key))
+        btn(bar, "Reverter tudo (backup)",
+            lambda: revert_all_feedback(key))
         if extra:
             extra(bar)
-        add_output(frame, key)
+        add_page_status(frame, key)
 
     def refresh_toggles() -> None:
         if not IS_WINDOWS:
             return
         for tweak in all_tweaks():
-            if tweak.id in toggles:
-                toggles[tweak.id].set_state(tweak_is_active(tweak),
-                                            animate=False)
-        if "power_plan" in toggles:
-            toggles["power_plan"].set_state(power_plan_is_active(),
-                                            animate=False)
+            for instance in toggles.get(tweak.id, []):
+                instance.set_state(tweak_is_active(tweak), animate=False)
+        for instance in toggles.get("power_plan", []):
+            instance.set_state(power_plan_is_active(), animate=False)
 
     # ---- Visão geral: infos do PC + checklist ✓/✗/? ----
     frame = scrollable_page("Visão geral")
@@ -2498,6 +3230,11 @@ def _launch_gui_once(theme_name: str) -> str | None:
             progress.create_rectangle(0, 2, fill_w, 12, fill=ACCENT, outline="")
 
     progress.bind("<Configure>", draw_progress)
+    tk.Label(frame, text=max_perf_result["mensagem"],
+             font=("Segoe UI", 10, "bold"),
+             fg=OK if max_perf_result.get("ativo") else ACCENT2, bg=CARD,
+             padx=12, pady=8, wraplength=720, justify="left",
+             anchor="w").pack(fill="x", padx=4, pady=(0, 6))
     info_label = tk.Label(frame, text="", font=("Segoe UI", 10), fg=FG, bg=BG,
                           justify="left")
     info_label.pack(anchor="w", padx=10, pady=4)
@@ -2506,6 +3243,11 @@ def _launch_gui_once(theme_name: str) -> str | None:
                  anchor="w", padx=6, pady=(10, 4))
     checklist_box = tk.Frame(frame, bg=BG)
     checklist_box.pack(fill="x", padx=2)
+    tk.Label(frame, text="Avisos e recomendações",
+             font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
+                 anchor="w", padx=6, pady=(12, 4))
+    notices_box = tk.Frame(frame, bg=BG)
+    notices_box.pack(fill="x", padx=2)
 
     def render_home(data) -> None:
         if isinstance(data, str):  # erro vindo do run_async
@@ -2560,54 +3302,259 @@ def _launch_gui_once(theme_name: str) -> str | None:
                                 fill=MUTED, font=("Segoe UI", 8))
             row.bind("<Button-1>",
                      lambda _e, p=item["pagina"]: select_page(p))
-        log_event("VISAO_GERAL", f"checklist={summary}")
+        for child in notices_box.winfo_children():
+            child.destroy()
+        notices = build_home_notices(info)
+        if notices:
+            for notice in notices:
+                tk.Label(notices_box, text=f"💡  {notice}",
+                         font=("Segoe UI", 9), fg=FG, bg=CARD, padx=12,
+                         pady=8, wraplength=700, justify="left",
+                         anchor="w").pack(fill="x", padx=4, pady=2)
+        else:
+            tk.Label(notices_box,
+                     text="✓  Nenhum aviso — seu PC está bem configurado.",
+                     font=("Segoe UI", 9), fg=OK, bg=CARD, padx=12, pady=8,
+                     anchor="w").pack(fill="x", padx=4, pady=2)
+        log_event("VISAO_GERAL", f"checklist={summary} avisos={len(notices)}")
 
     def refresh_home() -> None:
         summary_label.config(text="Lendo informações do PC…")
         run_async(home_data, render_home)
 
+    def do_full_diagnostic() -> None:
+        def done(info) -> None:
+            if isinstance(info, str):
+                page_message("geral", info)
+                return
+            log_event("DIAGNOSTICO", json.dumps(info, ensure_ascii=False))
+            page_message("geral", "Diagnóstico completo concluído: "
+                                  f"monitor {info.get('monitor_hz') or '?'} Hz · "
+                                  "CS2 " + ("encontrado" if info.get("cs2_exe")
+                                            else "não encontrado") +
+                                  ". Detalhes no log do Administrador.")
+            refresh_admin_log()
+
+        page_message("geral", "Rodando diagnóstico completo…")
+        run_async(scan_system, done)
+
     bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
     btn(bar, "Atualizar informações", refresh_home, primary=True)
-    btn(bar, "Diagnóstico completo do PC", lambda: (
-        log_event("DIAGNOSTICO", "scan_system"),
-        run_async(lambda: json.dumps(scan_system(), indent=2,
-                                     ensure_ascii=False),
-                  lambda text: show("geral", text))))
-    add_output(frame, "geral", height=10)
+    btn(bar, "Diagnóstico completo do PC", do_full_diagnostic)
+    add_page_status(frame, "geral")
+
+    # ---- Benchmark: rodadas, gráfico e variação (diagnóstico) ----
+    frame = scrollable_page("Benchmark")
+    tk.Label(frame, text="Benchmark", font=("Segoe UI", 15, "bold"),
+             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+    tk.Label(frame, text="Registre rodadas (FPS médio, 1% low e 0.1% low) "
+                         "antes/depois de cada mudança, na mesma cena e "
+                         "configuração. Protocolo honesto: 3 rodadas de "
+                         "cada lado e mediana — diferença menor que ~2% "
+                         "pode ser só variação normal.",
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
+             justify="left").pack(anchor="w", padx=6, pady=(0, 6))
+    bench_rounds: dict[str, list[dict]] = {"rounds": load_benchmarks()}
+    bench_compare: dict[str, tuple[int, int] | None] = {"pair": None}
+
+    form = tk.Frame(frame, bg=BG)
+    form.pack(anchor="w", padx=2, pady=4)
+    bench_entries: dict[str, tk.Entry] = {}
+    for label, key, width in (("Rótulo (ex.: antes/depois):", "rotulo", 18),
+                              ("FPS médio:", "fps", 8),
+                              ("1% low:", "low1", 8),
+                              ("0.1% low:", "low01", 8)):
+        tk.Label(form, text=label, font=("Segoe UI", 9, "bold"), fg=FG,
+                 bg=BG).pack(side="left", padx=4)
+        entry = tk.Entry(form, width=width, bg=INPUT_BG, fg=FG,
+                         insertbackground=ACCENT, relief="flat",
+                         font=("Segoe UI", 10))
+        entry.pack(side="left", padx=2, ipady=4)
+        bench_entries[key] = entry
+
+    bench_chart = tk.Canvas(frame, height=264, bg=CARD, highlightthickness=1,
+                            highlightbackground=CARD_EDGE)
+    bench_chart.pack(fill="x", padx=4, pady=6)
+    bench_summary = tk.Label(frame, text="", font=("Segoe UI", 10, "bold"),
+                             fg=FG, bg=BG, wraplength=720, justify="left")
+    bench_summary.pack(anchor="w", padx=6, pady=(0, 4))
+
+    def draw_benchmark_chart(_event=None) -> None:
+        bench_chart.delete("all")
+        w = bench_chart.winfo_width()
+        if w < 200:
+            return
+        bench_chart.create_text(18, 16, anchor="nw",
+                                text="Rodadas: FPS médio x 1% low",
+                                fill=FG, font=("Segoe UI", 11, "bold"))
+        bench_chart.create_rectangle(18, 40, 32, 54, fill=ACCENT, outline="")
+        bench_chart.create_text(40, 47, anchor="w", text="FPS médio",
+                                fill=MUTED, font=("Segoe UI", 8))
+        bench_chart.create_rectangle(130, 40, 144, 54, fill="#f5a623",
+                                     outline="")
+        bench_chart.create_text(152, 47, anchor="w", text="1% low",
+                                fill=MUTED, font=("Segoe UI", 8))
+        rounds = bench_rounds["rounds"]
+        if not rounds:
+            bench_chart.create_text(18, 110, anchor="nw", fill=MUTED,
+                                    font=("Segoe UI", 10),
+                                    text="Nenhuma rodada ainda — adicione "
+                                         "manualmente ou importe um CSV.")
+            return
+        baseline, max_height = 218, 140
+        bars = benchmark_chart_layout(rounds, w - 56, max_height)
+        for bar in bars:
+            x = 28 + bar["x"]
+            color = ACCENT if bar["metrica"] == "fps_medio" else "#f5a623"
+            bench_chart.create_rectangle(
+                x, baseline - bar["altura"], x + bar["largura"], baseline,
+                fill=color, outline="")
+            if bar["valor"]:
+                bench_chart.create_text(
+                    x + bar["largura"] / 2, baseline - bar["altura"] - 8,
+                    text=f"{bar['valor']:.0f}", fill=FG,
+                    font=("Segoe UI", 8, "bold"))
+        bench_chart.create_line(28, baseline, w - 28, baseline, fill=MUTED)
+        seen_groups: set[float] = set()
+        for bar in bars:
+            if bar["centro_grupo"] in seen_groups:
+                continue
+            seen_groups.add(bar["centro_grupo"])
+            bench_chart.create_text(
+                28 + bar["centro_grupo"], baseline + 14,
+                text=str(bar["rotulo"])[:16], fill=MUTED,
+                font=("Segoe UI", 8))
+
+    def refresh_benchmark(message: str | None = None) -> None:
+        rounds = bench_rounds["rounds"]
+        draw_benchmark_chart()
+        if len(rounds) >= 2:
+            pair = bench_compare["pair"] or (1, len(rounds))
+            variation = benchmark_variation(rounds[pair[0] - 1],
+                                            rounds[pair[1] - 1])
+            bench_summary.config(text=variation["leitura"])
+        else:
+            bench_summary.config(
+                text="Registre pelo menos 2 rodadas para ver a variação "
+                     "(ideal: 3 antes e 3 depois).")
+        previous_status = status.cget("text")
+        show("benchmark", format_benchmark_history(
+            rounds, bench_compare["pair"]))
+        status.config(text=message or previous_status)
+
+    def bench_add(round_data: dict) -> None:
+        bench_rounds["rounds"] = add_benchmark_round(round_data)
+        bench_compare["pair"] = None
+        refresh_benchmark(
+            f"Rodada '{round_data['rotulo']}' registrada.")
+        refresh_admin_log()
+
+    def bench_add_manual() -> None:
+        try:
+            round_data = parse_benchmark_entry(
+                bench_entries["rotulo"].get(), bench_entries["fps"].get(),
+                bench_entries["low1"].get(), bench_entries["low01"].get())
+        except ValueError as exc:
+            messagebox.showwarning(APP_NAME, str(exc))
+            return
+        bench_add(round_data)
+
+    def bench_import_csv() -> None:
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(
+            title="Importar CSV do CapFrameX/PresentMon",
+            filetypes=[("CSV", "*.csv"), ("Todos", "*.*")])
+        if not path:
+            return
+        try:
+            text = Path(path).read_text(encoding="utf-8-sig",
+                                        errors="ignore")
+            stats = parse_benchmark_csv(text)
+        except (OSError, ValueError) as exc:
+            messagebox.showwarning(APP_NAME, f"Não consegui importar: {exc}")
+            return
+        label = bench_entries["rotulo"].get().strip() or Path(path).stem
+        bench_add({"rotulo": label, **stats})
+
+    def bench_remove_last() -> None:
+        if not bench_rounds["rounds"]:
+            return
+        removed = bench_rounds["rounds"].pop()
+        save_benchmarks(bench_rounds["rounds"])
+        bench_compare["pair"] = None
+        log_event("BENCHMARK_REMOVE", str(removed.get("rotulo")))
+        refresh_benchmark(f"Rodada '{removed.get('rotulo')}' removida.")
+        refresh_admin_log()
+
+    def bench_clear() -> None:
+        if not bench_rounds["rounds"]:
+            return
+        if not messagebox.askyesno(APP_NAME, "Limpar todo o histórico de "
+                                             "benchmark?"):
+            return
+        bench_rounds["rounds"] = []
+        save_benchmarks([])
+        bench_compare["pair"] = None
+        log_event("BENCHMARK_CLEAR", "historico limpo")
+        refresh_benchmark("Histórico de benchmark limpo.")
+        refresh_admin_log()
+
+    bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=4)
+    btn(bar, "Adicionar rodada", bench_add_manual, primary=True)
+    btn(bar, "Importar CSV (CapFrameX/PresentMon)", bench_import_csv)
+    btn(bar, "Remover última rodada", bench_remove_last)
+    btn(bar, "Limpar histórico", bench_clear)
+    compare_bar = tk.Frame(frame, bg=BG)
+    compare_bar.pack(anchor="w", padx=2, pady=2)
+    tk.Label(compare_bar, text="Comparar rodada", font=("Segoe UI", 9),
+             fg=FG, bg=BG).pack(side="left", padx=4)
+    compare_a = tk.Entry(compare_bar, width=5, bg=INPUT_BG, fg=FG,
+                         insertbackground=ACCENT, relief="flat",
+                         font=("Segoe UI", 10))
+    compare_a.pack(side="left", padx=2, ipady=4)
+    tk.Label(compare_bar, text="com a rodada", font=("Segoe UI", 9), fg=FG,
+             bg=BG).pack(side="left", padx=4)
+    compare_b = tk.Entry(compare_bar, width=5, bg=INPUT_BG, fg=FG,
+                         insertbackground=ACCENT, relief="flat",
+                         font=("Segoe UI", 10))
+    compare_b.pack(side="left", padx=2, ipady=4)
+
+    def bench_compare_pair() -> None:
+        rounds = bench_rounds["rounds"]
+        try:
+            a, b = int(compare_a.get()), int(compare_b.get())
+            if not (1 <= a <= len(rounds) and 1 <= b <= len(rounds)
+                    and a != b):
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning(
+                APP_NAME, "Informe dois números de rodada diferentes "
+                          "do histórico.")
+            return
+        bench_compare["pair"] = (a, b)
+        refresh_benchmark(f"Comparando rodada {a} com a {b}.")
+
+    btn(compare_bar, "Comparar", bench_compare_pair)
+    tk.Label(compare_bar, text="(vazio = primeira x última)",
+             font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(side="left", padx=4)
+    add_output(frame, "benchmark", height=10)
+    bench_chart.bind("<Configure>", draw_benchmark_chart)
+    root.after(400, refresh_benchmark)
 
     # ---- Windows (+ plano de energia como toggle) ----
     ids_windows = category_page("Windows", "windows")
     frame = pages["Windows"]
-    card = rounded_card(frame, height=84)
-    card.create_text(18, 16, anchor="nw",
-                     text="Plano de energia: Desempenho Máximo", fill=FG,
-                     font=("Segoe UI", 10, "bold"))
-    card.create_text(18, 38, anchor="nw", width=560, fill=MUTED,
-                     font=("Segoe UI", 8),
-                     text="Reduz economia de energia da CPU. Pode aumentar "
-                          "consumo/temperatura em idle.")
-    card.create_text(18, 66, anchor="nw", text="evidência: média",
-                     fill=ACCENT2, font=("Segoe UI", 8, "bold"))
+    power_card(frame, "windows")
 
-    def power_change(enabled: bool) -> bool:
-        show("windows", "\n".join(set_power_plan(enabled)))
+    def cleanup_preview() -> None:
+        text = cleanup_temp(dry_run=True)
+        log_event("LIMPEZA_PREVIA", text)
+        page_message("windows", text.splitlines()[0] +
+                     " Detalhes no log do Administrador.")
         refresh_admin_log()
-        return True
 
-    def place_power(_event=None) -> None:
-        if "power_plan" in toggles:
-            t = toggles["power_plan"]
-            t.x = max(620, card.winfo_width() - 84)
-            t.draw()
-        else:
-            toggles["power_plan"] = Toggle(
-                card, max(620, card.winfo_width() - 84), 28,
-                power_plan_is_active() if IS_WINDOWS else True, power_change)
-
-    card.bind("<Configure>", place_power, add="+")
     page_actions(frame, ids_windows, "windows", extra=lambda bar: btn(
-        bar, "Limpeza de temporários (prévia)",
-        lambda: show("windows", cleanup_temp(dry_run=True))))
+        bar, "Limpeza de temporários (prévia)", cleanup_preview))
 
     # ---- Registro / Mouse / CS2 ----
     ids_reg = category_page(
@@ -2626,10 +3573,13 @@ def _launch_gui_once(theme_name: str) -> str | None:
         "CS2", "cs2",
         "No jogo: NVIDIA Reflex 'Ativado' (depois teste '+ Boost'), "
         "V-Sync desligado, sombras/shader no baixo para FPS máximo.")
+    def do_autoexec() -> None:
+        log_event("AUTOEXEC", "write_autoexec")
+        page_message("cs2", write_autoexec())
+        refresh_admin_log()
+
     page_actions(pages["CS2"], ids_cs2, "cs2", extra=lambda bar: btn(
-        bar, "Criar autoexec.cfg", lambda: (
-            log_event("AUTOEXEC", "write_autoexec"),
-            show("cs2", write_autoexec()))))
+        bar, "Criar autoexec.cfg", do_autoexec))
 
     # ---- Rede: diagnóstico, ping/jitter/perda, MTU + tweak de rede ----
     frame = scrollable_page("Rede")
@@ -2728,29 +3678,183 @@ def _launch_gui_once(theme_name: str) -> str | None:
             tweak_card(frame, tweak, "rede")
     bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
     btn(bar, "Simular selecionados (ON)",
-        lambda: show("rede", "\n".join(apply_tweaks(
-            {i for i in ids_rede if toggles[i].state}, dry_run=True,
-            include_power_plan=False))))
-    btn(bar, "Reverter tudo (backup)", lambda: (
-        messagebox.askyesno(APP_NAME, "Reverter todas as alterações "
-                                      "usando o backup?")
-        and (show("rede", "\n".join(restore_all())), refresh_toggles(),
-             refresh_admin_log())))
+        lambda: simulate_selected(ids_rede, "rede"))
+    btn(bar, "Reverter tudo (backup)",
+        lambda: revert_all_feedback("rede"))
+    add_page_status(frame, "rede")
 
-    # ---- Input Lag ----
-    frame = make_page("Input Lag")
+    # ---- Input Lag: funções + gráfico de estimativa + relatório limpo ----
+    frame = scrollable_page("Input Lag")
     tk.Label(frame, text="Input Lag", font=("Segoe UI", 15, "bold"),
              fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
-    tk.Label(frame, text="Monitor, mouse e Reflex. Diagnóstico de rede "
-                         "(ping, jitter, MTU) fica na página Rede.",
+    tk.Label(frame, text="Funções para diminuir a latência e a estimativa "
+                         "da cadeia mouse → jogo → monitor. Medição real "
+                         "de clique até o pixel exige hardware (ex.: LDAT); "
+                         "o gráfico é uma estimativa, não uma medição. "
+                         "Rede (ping/jitter) fica na página Rede.",
              font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
              justify="left").pack(anchor="w", padx=6, pady=(0, 6))
-    bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
-    btn(bar, "Gerar relatório de input lag", lambda: (
-        log_event("INPUT_LAG", "relatorio"),
-        show("lag", json.dumps(input_lag_report(), indent=2,
-                               ensure_ascii=False))), primary=True)
-    add_output(frame, "lag", height=20)
+
+    lag_monitor = monitor_modes()
+    lag_defaults = {t.id: t.default for t in all_tweaks()}
+    lag_defaults["power_plan"] = True
+
+    def lag_states() -> dict[str, bool | None]:
+        states: dict[str, bool | None] = {}
+        for tweak_id in (*INPUT_LAG_TWEAK_IDS, "power_plan"):
+            if toggles.get(tweak_id):
+                states[tweak_id] = toggle_state(tweak_id)
+            elif tweak_id in lag_defaults:
+                states[tweak_id] = lag_defaults[tweak_id]
+            else:
+                states[tweak_id] = None  # ex.: CS2 não encontrado
+        return states
+
+    controls = tk.Frame(frame, bg=BG)
+    controls.pack(anchor="w", padx=2, pady=4)
+    tk.Label(controls, text="Seu FPS médio no CS2:",
+             font=("Segoe UI", 9, "bold"), fg=FG, bg=BG).pack(
+                 side="left", padx=4)
+    fps_entry = tk.Entry(controls, width=8, bg=INPUT_BG, fg=FG,
+                         insertbackground=ACCENT, relief="flat",
+                         font=("Segoe UI", 10))
+    fps_entry.pack(side="left", padx=4, ipady=4)
+    tk.Label(controls, text="(vazio = usa o Hz do monitor)",
+             font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(side="left", padx=2)
+    tk.Label(controls, text="Polling do mouse (Hz):",
+             font=("Segoe UI", 9, "bold"), fg=FG, bg=BG).pack(
+                 side="left", padx=8)
+    polling_entry = tk.Entry(controls, width=8, bg=INPUT_BG, fg=FG,
+                             insertbackground=ACCENT, relief="flat",
+                             font=("Segoe UI", 10))
+    polling_entry.insert(0, "1000")
+    polling_entry.pack(side="left", padx=4, ipady=4)
+
+    chart = tk.Canvas(frame, height=252, bg=CARD, highlightthickness=1,
+                      highlightbackground=CARD_EDGE)
+    chart.pack(fill="x", padx=4, pady=6)
+    lag_summary = tk.Label(frame, text="", font=("Segoe UI", 10, "bold"),
+                           fg=FG, bg=BG, wraplength=720, justify="left")
+    lag_summary.pack(anchor="w", padx=6, pady=(0, 4))
+    lag_estimate: dict[str, Any] = {"data": None}
+
+    def draw_latency_chart(_event=None) -> None:
+        chart.delete("all")
+        w = chart.winfo_width()
+        if w < 200:
+            return
+        data = lag_estimate["data"]
+        chart.create_text(18, 16, anchor="nw",
+                          text="Estimativa de latência por etapa",
+                          fill=FG, font=("Segoe UI", 11, "bold"))
+        chart.create_text(18, 38, anchor="nw",
+                          text="estimativa — medição real exige hardware "
+                               "(LDAT)",
+                          fill=ACCENT2, font=("Segoe UI", 8, "bold"))
+        if not data or not data["estimativa"].get("disponivel"):
+            chart.create_text(18, 90, anchor="nw", fill=MUTED,
+                              font=("Segoe UI", 10),
+                              text="Hz do monitor não detectado — sem "
+                                   "estimativa neste PC.")
+            return
+        estimate = data["estimativa"]
+        bar_x, bar_w = 168, max(120, w - 168 - 110)
+        layout = latency_chart_layout(estimate, bar_w)
+        colors = {"mouse": ACCENT2, "jogo": ACCENT,
+                  "monitor": "#f5a623", "margem": MUTED}
+        rows = (("Atual", layout["atual"], estimate["total_atual_ms"], 78),
+                ("Com recomendações", layout["recomendado"],
+                 estimate["total_recomendado_ms"], 130))
+        for label, segments, total, y in rows:
+            chart.create_text(18, y + 17, anchor="w", text=label, fill=FG,
+                              font=("Segoe UI", 9, "bold"))
+            for segment in segments:
+                if segment["largura"] <= 0:
+                    continue
+                chart.create_rectangle(
+                    bar_x + segment["x"], y,
+                    bar_x + segment["x"] + segment["largura"], y + 34,
+                    fill=colors.get(segment["id"], MUTED), outline=CARD)
+            chart.create_text(bar_x + bar_w + 12, y + 17, anchor="w",
+                              text=f"~{format_ms(total)}", fill=FG,
+                              font=("Segoe UI", 10, "bold"))
+        legend_y = 192
+        for index, etapa in enumerate(estimate["etapas"]):
+            x = 18 + (index % 2) * 360
+            y = legend_y + (index // 2) * 24
+            chart.create_rectangle(x, y, x + 14, y + 14,
+                                   fill=colors.get(etapa["id"], MUTED),
+                                   outline="")
+            chart.create_text(
+                x + 22, y + 7, anchor="w", fill=MUTED,
+                font=("Segoe UI", 8),
+                text=f"{etapa['rotulo']}: {format_ms(etapa['atual_ms'])}")
+
+    def refresh_input_lag(log: bool = False) -> None:
+        fps_text = fps_entry.get().strip()
+        fps = (_clamp_number(fps_text, 0, 30, 1000)
+               if fps_text else None)
+        polling = _clamp_number(polling_entry.get(), 1000, 125, 8000)
+        data = input_lag_data(fps=fps, polling_hz=polling,
+                              states=lag_states(), monitor=lag_monitor)
+        lag_estimate["data"] = data
+        estimate = data["estimativa"]
+        if estimate.get("disponivel"):
+            lag_summary.config(text=(
+                f"Estimativa atual ~{format_ms(estimate['total_atual_ms'])}"
+                f"  ·  com recomendações "
+                f"~{format_ms(estimate['total_recomendado_ms'])}"
+                f"  ·  diferença ~{format_ms(estimate['diferenca_ms'])}"))
+        else:
+            lag_summary.config(text="Sem estimativa: Hz do monitor não "
+                                    "detectado.")
+        draw_latency_chart()
+        previous_status = status.cget("text")
+        show("lag", data["relatorio"])
+        status.config(text=previous_status)  # não rouba o feedback da página
+        if log:
+            log_event("INPUT_LAG",
+                      f"atual={estimate.get('total_atual_ms')}ms "
+                      f"recomendado={estimate.get('total_recomendado_ms')}ms "
+                      f"hz={data.get('monitor_hz')} fps={fps} "
+                      f"polling={polling}")
+            refresh_admin_log()
+
+    btn(controls, "Atualizar estimativa",
+        lambda: refresh_input_lag(log=True), primary=True)
+    fps_entry.bind("<Return>", lambda _e: refresh_input_lag())
+    polling_entry.bind("<Return>", lambda _e: refresh_input_lag())
+    chart.bind("<Configure>", draw_latency_chart)
+
+    tk.Label(frame, text="Funções para diminuir o input lag",
+             font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
+                 anchor="w", padx=6, pady=(8, 2))
+    tk.Label(frame, text="São as mesmas funções das outras páginas — "
+                         "ligar aqui reflete lá e vice-versa.",
+             font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(
+                 anchor="w", padx=6, pady=(0, 4))
+    tweaks_by_id = {t.id: t for t in all_tweaks()}
+    for tweak_id in INPUT_LAG_TWEAK_IDS:
+        tweak = tweaks_by_id.get(tweak_id)
+        if tweak is None:
+            tk.Label(frame, text="✗  Otimizações de tela cheia do CS2: "
+                                 "CS2 não encontrado neste PC.",
+                     font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(
+                         anchor="w", padx=10, pady=4)
+            continue
+        tweak_card(frame, tweak, "lag",
+                   description=INPUT_LAG_EFFECTS[tweak_id])
+    power_card(frame, "lag", description=INPUT_LAG_EFFECTS["power_plan"])
+    add_page_status(frame, "lag")
+
+    tk.Label(frame, text="Relatório", font=("Segoe UI", 11, "bold"),
+             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(10, 2))
+    bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=4)
+    btn(bar, "Atualizar relatório", lambda: refresh_input_lag(log=True),
+        primary=True)
+    add_output(frame, "lag", height=16)
+    state_change_callbacks.append(refresh_input_lag)
+    root.after(350, refresh_input_lag)
 
     # ---- Administrador (só com key admin; clientes nem veem a página) ----
     if lic_status.get("tipo") == "admin":
@@ -2885,7 +3989,7 @@ def main() -> int:
     parser.add_argument("--admin-log", action="store_true",
                         help="mostra o log de comandos executados")
     parser.add_argument("--input-lag", action="store_true",
-                        help="relatório de input lag (medição + recomendações)")
+                        help="relatório limpo de input lag (estimativa + recomendações)")
     parser.add_argument("--rede", action="store_true",
                         help="diagnóstico de rede + ping (somente leitura)")
     parser.add_argument("--mtu", action="store_true",
@@ -2966,7 +4070,7 @@ def main() -> int:
     elif args.admin_log:
         print(read_admin_log())
     elif args.input_lag:
-        print(json.dumps(input_lag_report(), indent=2, ensure_ascii=False))
+        print(input_lag_report()["relatorio"])
     elif args.rede:
         print(json.dumps({"rede": network_info(),
                           "ping_1_1_1_1": ping_test("1.1.1.1", 20)},

@@ -314,6 +314,61 @@ uma vez. Daí em diante, atualizações seguem automáticas.
   **"X de Y otimizações ativas"** com barra de progresso; clicar num
   item leva à página correspondente. CLI: `--checklist`.
 
+### Modo máxima performance, Benchmark, Input Lag novo e avisos (v0.5)
+
+- **Modo máxima performance sempre ligado** (premissa do otimizador —
+  consumo de energia não é critério para jogar): a cada abertura do app
+  (após a ativação), o perfil é garantido automaticamente — plano de
+  energia Desempenho Máximo, Game Mode ligado, Game DVR desligado,
+  aceleração do mouse desligada, CS2 na GPU dedicada, otimizações de
+  tela cheia desativadas e suspensão seletiva de USB desligada — sempre
+  pelos mesmos caminhos reversíveis dos toggles, com backup. Se algo
+  tiver sido alterado fora do app (ou desligado num toggle para teste),
+  a próxima abertura reaplica; os toggles individuais continuam
+  existindo para teste A/B dentro da sessão. Experimentais/placebo de
+  registro (HAGS, NetworkThrottlingIndex) **não** entram no automático.
+  Item que exigir administrador e falhar vira aviso de "ativo parcial"
+  na Visão geral (status **"Modo máxima performance: ATIVO"**), sem
+  travar a abertura; tudo fica registrado no log do Administrador.
+- **Página Input Lag reformulada**: reúne as funções que reduzem
+  latência (Game DVR, aceleração do mouse, otimizações de tela cheia,
+  suspensão USB e plano de energia) — são os **mesmos toggles** das
+  outras páginas, com estado sincronizado entre elas —, um **gráfico
+  de barras empilhadas** com a **estimativa** de latência por etapa
+  (mouse/polling, jogo/quadro, monitor e margem das otimizações
+  pendentes), comparando o atual com o cenário recomendado, e um
+  **relatório limpo** (Hz/ms por quadro, itens ✓/✗/? e no máximo 3
+  recomendações práticas). A estimativa usa o Hz detectado, o FPS médio
+  informado (vazio = Hz do monitor) e o polling do mouse; **não é
+  medição** — input lag de ponta a ponta (clique→pixel) só se mede com
+  hardware (ex.: LDAT), e o gráfico diz isso. CLI `--input-lag` imprime
+  o mesmo relatório limpo.
+- **Página Benchmark** (logo após a Visão geral, na área de
+  diagnóstico): registro de rodadas com FPS médio, 1% low e 0.1% low —
+  entrada manual ou **importação de CSV do CapFrameX/PresentMon** (sem
+  dependências; aceita frametimes por quadro ou CSV de resumo, decimal
+  com vírgula) —, com rótulo da rodada ("antes", "depois", nome do
+  tweak), histórico salvo localmente (`benchmarks.json`), **gráfico de
+  barras** comparando FPS médio e 1% low por rodada e **variação %**
+  entre a primeira e a última rodada (ou entre duas selecionadas), com
+  o aviso honesto de ruído: diferença menor que ~2% pode ser variação
+  normal; o protocolo é 3 rodadas de cada lado e mediana. Botões para
+  adicionar/remover rodada e limpar o histórico (com confirmação).
+- **Avisos e recomendações** no fim da Visão geral (depois das infos e
+  do checklist): dicas discretas, sem pop-up nem tom alarmante, a
+  partir do diagnóstico real — RAM abaixo da velocidade nominal
+  (sugerir XMP/DOCP na BIOS), monitor abaixo do Hz máximo detectado,
+  conexão Wi-Fi (sugerir cabo), CS2 não encontrado e driver de vídeo
+  antigo quando a data é detectável. Se estiver tudo certo, uma linha
+  positiva: "Nenhum aviso — seu PC está bem configurado."
+- **Painel tipo "cmd" só onde há teste/diagnóstico**: a caixa de saída
+  fica apenas em **Benchmark**, **Rede**, **Input Lag** e
+  **Administrador** (log).
+  Visão geral, Windows, Registro, Mouse e CS2 não têm mais a caixa —
+  aplicar/reverter/simular mostra uma **mensagem curta de status na
+  própria página** e o detalhe completo vai para o log do
+  Administrador.
+
 ### Keys: bootstrap da key admin e o segredo de assinatura
 
 O segredo que assina as keys **nunca vai para o repositório**. Ele vive
