@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GabrielBoost 0.5 — otimizador transparente e reversível para CS2/Windows.
+GS Boost 0.5 — otimizador transparente e reversível para CS2/Windows.
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo do CS2.
@@ -32,7 +32,9 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any
 
-APP_NAME = "GabrielBoost"
+APP_NAME = "GS Boost"
+EXE_NAME = "GSBoost"  # nome do executável publicado
+LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
 VERSION = "0.5.0"
 IS_WINDOWS = sys.platform.startswith("win")
 
@@ -190,10 +192,10 @@ def merge_backup(existing: dict, new_entries: dict) -> dict:
 
 def autoexec_content() -> str:
     return (
-        "// Gerado pelo GabrielBoost — edite à vontade.\n"
+        "// Gerado pelo GS Boost — edite à vontade.\n"
         "// Sem limite de FPS (o limite, se quiser, fica no painel da NVIDIA/RTSS).\n"
         'fps_max "0"\n'
-        'echo "GabrielBoost autoexec carregado"\n'
+        'echo "GS Boost autoexec carregado"\n'
     )
 
 
@@ -236,17 +238,11 @@ def backup_key(rv: RegValue) -> str:
 
 
 def backup_file() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
-    folder = Path(base) / APP_NAME
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder / "backup.json"
+    return app_data_dir() / "backup.json"
 
 
 def log_file() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
-    folder = Path(base) / APP_NAME
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder / "admin.log"
+    return app_data_dir() / "admin.log"
 
 
 def log_event(action: str, detail: str = "") -> None:
@@ -524,7 +520,7 @@ def create_restore_point() -> str:
         return "Ponto de restauração só existe no Windows."
     return run(["powershell", "-NoProfile", "-WindowStyle", "Hidden",
                 "-Command",
-                "Checkpoint-Computer -Description 'GabrielBoost' "
+                "Checkpoint-Computer -Description 'GS Boost' "
                 "-RestorePointType 'MODIFY_SETTINGS'"], timeout=120).strip() \
         or "Ponto de restauração solicitado (verifique se o Windows aceitou; exige admin)."
 
@@ -772,9 +768,9 @@ def download_update(url: str | None = None) -> str:
     manifest = fetch_manifest(url)
     if not is_newer(manifest["version"]):
         return f"Você já está na versão mais recente ({VERSION})."
-    dest_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / APP_NAME / "updates"
+    dest_dir = app_data_dir() / "updates"
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / f"GabrielBoost-{manifest['version']}.exe"
+    dest = dest_dir / f"{EXE_NAME}-{manifest['version']}.exe"
     request = urllib.request.Request(manifest["url"],
                                      headers={"User-Agent": f"{APP_NAME}/{VERSION}"})
     with urllib.request.urlopen(request, timeout=120) as response, dest.open("wb") as fh:
@@ -891,8 +887,15 @@ ADMIN_MIN_PASSWORD = 6
 
 
 def app_data_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
-    folder = Path(base) / APP_NAME
+    """Pasta de dados (%LOCALAPPDATA%\\GSBoost).
+
+    Compatibilidade: se a pasta do nome antigo (GabrielBoost) já existir,
+    continua usando ela — backup, log e senha do Administrador não se perdem
+    na troca de nome.
+    """
+    base = Path(os.environ.get("LOCALAPPDATA") or str(Path.home()))
+    legacy = base / LEGACY_APP_NAME
+    folder = legacy if legacy.exists() else base / EXE_NAME
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -965,15 +968,15 @@ def launch_gui() -> None:
     from tkinter import messagebox, scrolledtext
 
     # Paleta: grafite azulado + ciano/verde neon de destaque
-    BG = "#0b0f14"        # fundo geral
-    SIDEBAR = "#0e141c"   # barra lateral
-    CARD = "#131c26"      # cards
-    CARD_EDGE = "#1e2c3d"
-    FG = "#eaf2f8"
-    MUTED = "#8fa6b8"
-    ACCENT = "#22e6a8"    # verde neon
-    ACCENT2 = "#22c3ee"   # ciano
-    OFF = "#2a3a4a"
+    BG = "#070708"        # fundo geral
+    SIDEBAR = "#0c0c0e"   # barra lateral
+    CARD = "#121215"      # cards
+    CARD_EDGE = "#3a151c"
+    FG = "#f5ecec"
+    MUTED = "#a89a9d"
+    ACCENT = "#ff2a3c"    # vermelho neon
+    ACCENT2 = "#ff6b4a"   # laranja-avermelhado (apoio)
+    OFF = "#33262a"
 
     root = tk.Tk()
     root.title(f"{APP_NAME} {VERSION}")
@@ -1060,7 +1063,7 @@ def launch_gui() -> None:
     def draw_nav(canvas: tk.Canvas, name: str, active: bool, hover: bool) -> None:
         canvas.delete("all")
         w, h = 172, 40
-        fill = "#16283a" if active else ("#12202f" if hover else SIDEBAR)
+        fill = "#2e1016" if active else ("#1c0d11" if hover else SIDEBAR)
         r = 10
         canvas.create_polygon(r, 1, w - r, 1, w - 1, r, w - 1, h - r,
                               w - r, h - 1, r, h - 1, 1, h - r, 1, r,
@@ -1094,17 +1097,17 @@ def launch_gui() -> None:
 
     def add_output(frame: tk.Frame, key: str, height: int = 9) -> None:
         out = scrolledtext.ScrolledText(
-            frame, height=height, bg="#0a0e13", fg="#c9e7d8",
+            frame, height=height, bg="#0a0708", fg="#f0d7da",
             font=("Consolas", 9), relief="flat", insertbackground=ACCENT)
         out.pack(fill="both", expand=True, padx=4, pady=6)
         outputs[key] = out
 
     def btn(parent: tk.Frame, text: str, command, primary: bool = False) -> None:
         tk.Button(parent, text=text, command=command,
-                  bg=ACCENT if primary else "#16283a",
-                  fg="#06281c" if primary else FG,
-                  activebackground=ACCENT2 if primary else "#1e3a52",
-                  activeforeground="#06281c" if primary else "#ffffff",
+                  bg=ACCENT if primary else "#241116",
+                  fg="#ffffff" if primary else FG,
+                  activebackground=ACCENT2 if primary else "#3a1820",
+                  activeforeground="#ffffff",
                   relief="flat", padx=14, pady=7, cursor="hand2",
                   font=("Segoe UI", 9, "bold")).pack(side="left", padx=4)
 

@@ -165,3 +165,16 @@ def test_set_tweak_desconhecido_e_toggle_log(tmp_path, monkeypatch):
     lines = gb.set_tweak("game_mode", False)  # fora do Windows: só log/linhas
     assert any("DESLIGAR" in line for line in lines)
     assert "TOGGLE_OFF" in gb.read_admin_log()
+
+
+def test_rebrand_gs_boost_e_compat_dados(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    assert gb.APP_NAME == "GS Boost"
+    assert gb.EXE_NAME == "GSBoost"
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    # instalação nova usa GSBoost
+    assert gb.app_data_dir().name == "GSBoost"
+    # com a pasta antiga existente, ela é reaproveitada (backup/log/senha)
+    (tmp_path / "GabrielBoost").mkdir()
+    assert gb.app_data_dir().name == "GabrielBoost"
+    assert gb.backup_file().parent.name == "GabrielBoost"

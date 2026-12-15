@@ -1,4 +1,4 @@
-# GabrielBoost MVP 0.1 — otimizador de CS2 sem snake oil
+# GS Boost — otimizador de CS2 sem snake oil
 
 Protótipo feito para o PC do Gabriel (Ryzen 7 5700X + RTX 4060 Ti 8 GB +
 32 GB DDR4-3200 + NVMe), inspirado nos apps de "boost" famosos, mas com
@@ -7,7 +7,7 @@ três diferenças importantes:
 1. **Diagnóstico primeiro** — mostra CPU, GPU, RAM (velocidade real),
    placa-mãe, Windows, Hz do monitor, plano de energia e onde está o CS2.
 2. **Tudo é reversível** — cada alteração guarda o valor anterior em
-   `%LOCALAPPDATA%\GabrielBoost\backup.json` e o botão *Reverter tudo*
+   `%LOCALAPPDATA%\GSBoost\backup.json (ou a pasta antiga `GabrielBoost`, se já existir — compatibilidade)` e o botão *Reverter tudo*
    restaura exatamente como estava.
 3. **Sem promessa mágica** — cada tweak tem um selo de evidência
    (alta / média / experimental). Nada de "+200 FPS garantido".
@@ -111,7 +111,7 @@ em cenas diferentes.
 
 ## A linha que não cruzamos
 
-Mesmo com backup e por conta e risco do usuário, o GabrielBoost não inclui:
+Mesmo com backup e por conta e risco do usuário, o GS Boost não inclui:
 desativar Defender/antivírus, alterações em nível de kernel, contorno de
 anticheat nem qualquer alteração/injeção no processo do CS2. Motivos
 práticos: risco de ban (VAC/FACEIT/GamersClub), PC desprotegido e ganho de
@@ -127,7 +127,7 @@ benchmark antes/depois registrado.
 - **Visão geral só informativa**: tipo de conexão atual (cabo/Wi-Fi),
   Hz atual do monitor (com ms por quadro) e se o CS2 foi encontrado.
 - **Guia Administrador com log**: todo comando/ação executado pelo app é
-  registrado com data/hora em `%LOCALAPPDATA%\GabrielBoost\admin.log`
+  registrado com data/hora em `%LOCALAPPDATA%\GSBoost\admin.log (idem, pasta antiga é reaproveitada)`
   (também via CLI `--admin-log`), junto do ponto de restauração e do
   botão de reverter tudo.
 
@@ -139,7 +139,7 @@ Sim: dá para compilar, publicar e atualizar igual a um programa normal.
 
 1. O código fica num repositório GitHub `gabrielboost`.
 2. Ao criar uma tag `v0.4.0`, o GitHub Actions
-   (`.github/workflows/build-windows.yml`) compila o `GabrielBoost.exe`
+   (`.github/workflows/build-windows.yml`) compila o `GSBoost.exe`
    numa máquina Windows, roda os testes, gera o `update.json` com o
    SHA256 do executável e publica tudo numa *release*.
 3. No PC do usuário, o app consulta
@@ -150,9 +150,9 @@ Sim: dá para compilar, publicar e atualizar igual a um programa normal.
 **Comandos**
 
 ```bat
-GabrielBoost.exe --version
-GabrielBoost.exe --check-update
-GabrielBoost.exe --update
+GSBoost.exe --version
+GSBoost.exe --check-update
+GSBoost.exe --update
 ```
 
 Na interface, os botões ficam na guia **Administrador**.
@@ -180,7 +180,7 @@ git push origin main --tags
 ## Novidades da v0.5 — layout novo, toggles e login do Administrador
 
 - **Layout tecnológico**: tema escuro premium, barra lateral de navegação
-  com hover/estado ativo, cards arredondados, destaque verde neon/ciano e
+  com hover/estado ativo, cards arredondados, destaque **vermelho neon sobre preto** e
   cabeçalho com nome, versão e status. As guias viraram páginas na sidebar:
   Visão geral · Windows · Registro · Mouse · CS2 · Input Lag · Administrador.
 - **Botões liga/desliga (toggles animados)** para cada modificação,
@@ -192,7 +192,7 @@ git push origin main --tags
   (com confirmação); depois ela desbloqueia a página na sessão, com botão
   de bloquear de novo e opção de trocar a senha. Guardamos apenas o
   **hash PBKDF2-HMAC-SHA256 com salt** em
-  `%LOCALAPPDATA%\GabrielBoost\admin.json` — nunca a senha em texto puro.
+  `%LOCALAPPDATA%\GSBoost\admin.json` — nunca a senha em texto puro.
   É uma **trava local de conveniência, não segurança forte**: quem tem
   acesso ao seu usuário do Windows pode apagar o `admin.json` e criar
   outra senha.
@@ -200,7 +200,7 @@ git push origin main --tags
   (PowerShell, `powercfg`, `ping`, `reg`) rodam ocultos via
   `CREATE_NO_WINDOW` + `STARTUPINFO` oculto, por um helper central.
 - **Ícone e informações de versão** embutidos no `.exe`
-  (`assets/make_icon.py` gera o `.ico` na fábrica; `version_info.txt`
+  (`assets/make_icon.py` gera o monograma GS vermelho neon em `assets/gsboost.ico`, múltiplos tamanhos, na fábrica; `version_info.txt`
   traz CompanyName/ProductName/FileVersion).
 
 ### SmartScreen: o que dá e o que não dá para fazer
@@ -237,3 +237,22 @@ release oficial do repositório.
    Game Mode) e veja o log na página Administrador.
 4. Crie a senha do Administrador, bloqueie e desbloqueie de novo.
 5. Observe que nenhuma janela de PowerShell/console abre durante o uso.
+
+
+### Rebrand v0.5: GabrielBoost → GS Boost
+
+O app passa a se chamar **GS Boost**, tema **vermelho neon + preto**, e o
+executável publicado passa a ser **`GSBoost.exe`**. O repositório continua
+`gwsouza/gabrielboost` (a URL do manifesto `update.json` não muda). Dados
+existentes são preservados: se a pasta antiga
+`%LOCALAPPDATA%\GabrielBoost` existir, ela continua sendo usada para
+backup, log e senha do Administrador; instalações novas usam
+`%LOCALAPPDATA%\GSBoost`.
+
+**Impacto no atualizador:** o `update.json` gerado pela fábrica aponta
+para `.../releases/latest/download/GSBoost.exe` (nome novo do asset).
+Quem atualizar a partir do `GabrielBoost.exe` antigo recebe o arquivo
+novo e a troca acontece **no lugar** (o executável atual é substituído,
+mantendo o nome antigo no disco, com `.bak` de segurança) — funciona,
+mas para ficar com o nome novo basta baixar o `GSBoost.exe` da release
+uma vez. Daí em diante, atualizações seguem automáticas.
