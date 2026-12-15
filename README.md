@@ -175,3 +175,65 @@ git push origin main --tags
   natural quando virar produto.
 - Antes da primeira release, troque `gwsouza` em
   `DEFAULT_UPDATE_MANIFEST_URL` pelo usuário real do GitHub.
+
+
+## Novidades da v0.5 — layout novo, toggles e login do Administrador
+
+- **Layout tecnológico**: tema escuro premium, barra lateral de navegação
+  com hover/estado ativo, cards arredondados, destaque verde neon/ciano e
+  cabeçalho com nome, versão e status. As guias viraram páginas na sidebar:
+  Visão geral · Windows · Registro · Mouse · CS2 · Input Lag · Administrador.
+- **Botões liga/desliga (toggles animados)** para cada modificação,
+  refletindo o estado real detectado no PC. Ao alternar, o app aplica ou
+  reverte **aquele tweak** individualmente, com backup prévio dos valores
+  originais e registro no log do Administrador. Simulação e "Reverter
+  tudo" continuam acessíveis em cada página.
+- **Login da área de Administrador**: na primeira vez você cria uma senha
+  (com confirmação); depois ela desbloqueia a página na sessão, com botão
+  de bloquear de novo e opção de trocar a senha. Guardamos apenas o
+  **hash PBKDF2-HMAC-SHA256 com salt** em
+  `%LOCALAPPDATA%\GabrielBoost\admin.json` — nunca a senha em texto puro.
+  É uma **trava local de conveniência, não segurança forte**: quem tem
+  acesso ao seu usuário do Windows pode apagar o `admin.json` e criar
+  outra senha.
+- **Sem janela de console/PowerShell**: todos os comandos internos
+  (PowerShell, `powercfg`, `ping`, `reg`) rodam ocultos via
+  `CREATE_NO_WINDOW` + `STARTUPINFO` oculto, por um helper central.
+- **Ícone e informações de versão** embutidos no `.exe`
+  (`assets/make_icon.py` gera o `.ico` na fábrica; `version_info.txt`
+  traz CompanyName/ProductName/FileVersion).
+
+### SmartScreen: o que dá e o que não dá para fazer
+
+O aviso azul "O Windows protegeu seu PC / editor desconhecido" **não some
+sem certificado de assinatura de código** — nenhum ajuste de código muda
+isso, e desconfie de quem promete o contrário. O que a v0.5 faz é
+mitigar: ícone próprio, informações de versão completas e o executável
+sempre baixado da release oficial. A reputação do SmartScreen também
+melhora com o tempo/downloads do mesmo arquivo assinado.
+
+Caminhos reais para eliminar o aviso, quando fizer sentido:
+
+1. **Azure Trusted Signing** (Microsoft): assinatura em nuvem, mais
+   barata, integrada ao GitHub Actions; exige conta Azure e validação de
+   identidade/empresa.
+2. **Certificado OV** (Organization Validation): mais acessível, mas a
+   reputação é construída aos poucos com downloads.
+3. **Certificado EV** (Extended Validation): reputação imediata no
+   SmartScreen, porém o mais caro e com token físico/nuvem HSM.
+
+Enquanto isso, o caminho para o usuário é o de sempre: **Mais
+informações → Executar assim mesmo** — só para o `.exe` baixado da
+release oficial do repositório.
+
+### Como testar a v0.5
+
+1. Publique a release `v0.5.0` (antes, aplique a alteração do workflow em
+   `docs/workflow-v0.5.md` para o `.exe` sair com ícone/versão).
+2. No app antigo, Administrador → **Baixar e instalar atualização** e
+   confirme que ele reabre já na v0.5.0 (o atualizador compara a versão
+   do código, que subiu para `0.5.0`).
+3. Confira a sidebar e os cards; ligue/desligue um tweak seguro (ex.:
+   Game Mode) e veja o log na página Administrador.
+4. Crie a senha do Administrador, bloqueie e desbloqueie de novo.
+5. Observe que nenhuma janela de PowerShell/console abre durante o uso.

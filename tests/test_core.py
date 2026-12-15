@@ -98,3 +98,70 @@ def test_validate_manifest_exige_sha256():
     with pytest.raises(ValueError):
         validate_manifest({"version": "0.4.0", "url": "http://x/y.exe",
                            "sha256": "a" * 64})
+
+
+def test_version_0_5_0():
+    from gabriel_boost import VERSION, is_newer
+    assert VERSION == "0.5.0"
+    assert is_newer(VERSION, "0.4.1")
+
+
+def test_hash_senha_criar_verificar_rejeitar():
+    from gabriel_boost import hash_password, verify_password
+    record = hash_password("senha-segura", iterations=1_000)
+    assert record["hash"] != "senha-segura"
+    assert "senha-segura" not in str(record)
+    assert verify_password("senha-segura", record)
+    assert not verify_password("senha-errada", record)
+    # salts diferentes geram hashes diferentes para a mesma senha
+    other = hash_password("senha-segura", iterations=1_000)
+    assert other["salt"] != record["salt"]
+    assert other["hash"] != record["hash"]
+
+
+def test_admin_password_roundtrip(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert not gb.has_admin_password()
+    gb.set_admin_password("minha-senha")
+    assert gb.has_admin_password()
+    assert gb.check_admin_password("minha-senha")
+    assert not gb.check_admin_password("outra-senha")
+    raw = gb.admin_file().read_text(encoding="utf-8")
+    assert "minha-senha" not in raw
+
+
+def test_admin_password_curta_rejeitada(tmp_path, monkeypatch):
+    import pytest
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    with pytest.raises(ValueError):
+        gb.set_admin_password("123")
+
+
+def test_hidden_subprocess_kwargs():
+    import gabriel_boost as gb
+    kwargs = gb.hidden_subprocess_kwargs()
+    if gb.IS_WINDOWS:
+        assert kwargs["creationflags"] & gb.CREATE_NO_WINDOW
+        assert "startupinfo" in kwargs
+    else:
+        assert kwargs == {}
+
+
+def test_is_ultimate_performance_output():
+    from gabriel_boost import is_ultimate_performance_output
+    assert is_ultimate_performance_output(
+        "GUID: e9a42b02-d5df-448d-aa00-03f14749eb61 (Desempenho Máximo)")
+    assert is_ultimate_performance_output("Plano (Ultimate Performance)")
+    assert not is_ultimate_performance_output(
+        "GUID: 381b4222-f694-41f0-9685-ff5bb260df2e (Equilibrado)")
+
+
+def test_set_tweak_desconhecido_e_toggle_log(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert "desconhecido" in gb.set_tweak("nao_existe", True)[0]
+    lines = gb.set_tweak("game_mode", False)  # fora do Windows: só log/linhas
+    assert any("DESLIGAR" in line for line in lines)
+    assert "TOGGLE_OFF" in gb.read_admin_log()

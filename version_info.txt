@@ -1,0 +1,30 @@
+# Informações de versão embutidas no GabrielBoost.exe (PyInstaller --version-file).
+# Ajuda o Windows/SmartScreen a identificar o programa; NÃO substitui a
+# assinatura de código (ver README, seção SmartScreen).
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(0, 5, 0, 0),
+    prodvers=(0, 5, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0),
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable(
+        '041604b0',
+        [StringStruct('CompanyName', 'GabrielBoost'),
+         StringStruct('FileDescription', 'GabrielBoost - otimizador transparente e reversivel para CS2'),
+         StringStruct('FileVersion', '0.5.0'),
+         StringStruct('InternalName', 'GabrielBoost'),
+         StringStruct('LegalCopyright', 'GabrielBoost'),
+         StringStruct('OriginalFilename', 'GabrielBoost.exe'),
+         StringStruct('ProductName', 'GabrielBoost'),
+         StringStruct('ProductVersion', '0.5.0')])
+    ]),
+    VarFileInfo([VarStruct('Translation', [1046, 1200])])
+  ]
+)
