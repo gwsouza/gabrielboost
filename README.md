@@ -153,7 +153,16 @@ Sim: dá para compilar, publicar e atualizar igual a um programa normal.
 GSBoost.exe --version
 GSBoost.exe --check-update
 GSBoost.exe --update
+GSBoost.exe --gerar-key-admin
 ```
+
+> O `.exe` publicado é *windowed* (sem console): comandos que produzem
+> saída (`--gerar-key-admin`, `--gerar-key`, `--gerar-segredo`,
+> `--licenca`, `--version` etc.) mostram o resultado numa **caixa de
+> diálogo com botão Copiar** — redirecionar para arquivo
+> (`> key-admin.txt`) não funciona nesse tipo de executável. Rodando
+> pelo Python (`python gabriel_boost.py --gerar-key-admin`), a saída
+> vai para o console normalmente.
 
 Na interface, os botões ficam na guia **Administrador**.
 
@@ -384,7 +393,7 @@ Primeira vez (Gabriel):
 2. Cadastre esse valor no GitHub: repositório → Settings → Secrets and
    variables → Actions → New repository secret →
    `GSBOOST_SIGNING_SECRET`.
-3. `GSBoost.exe --gerar-key-admin` — imprime a sua key admin permanente.
+3. `GSBoost.exe --gerar-key-admin` — mostra a sua key admin permanente numa caixa com botão **Copiar** (o `.exe` é windowed, sem console).
    Guarde a key e o segredo; sem o segredo não dá para gerar keys novas
    que o `.exe` publicado reconheça (trocar o segredo invalida as keys
    já emitidas).

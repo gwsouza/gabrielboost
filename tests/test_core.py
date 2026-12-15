@@ -807,3 +807,43 @@ def test_barra_titulo_propria_temas_e_botoes():
     assert gb.drag_geometry(420, 470, 100, 80, 15, -5) == "420x470+115+75"
     assert gb.clamp_window_size(500, 400) == (900, 620)
     assert gb.clamp_window_size(1200, 800) == (1200, 800)
+
+
+def test_saida_cli_windowed_vira_dialogo():
+    import io
+    import gabriel_boost as gb
+    # exe compilado (--windowed): sem stdout, mesmo com redirect
+    assert gb.cli_output_mode(stdout=io.StringIO(), frozen=True) == "dialog"
+    assert gb.cli_output_mode(stdout=None, frozen=False) in ("console", "dialog")
+    assert gb.cli_output_mode(stdout=io.StringIO(), frozen=False) == "console"
+    fechado = io.StringIO(); fechado.close()
+    assert gb.cli_output_mode(stdout=fechado, frozen=False) == "dialog"
+    assert gb.cli_output_mode(stdout=object(), frozen=False) == "dialog"
+
+
+def test_extract_copyable_key_e_segredo():
+    import gabriel_boost as gb
+    key = gb.generate_key(tipo="admin", secret="segredo-de-teste")
+    assert gb.extract_copyable(f"{key}\n(segredo lido de: arquivo)") == key
+    segredo = "a" * 64
+    assert gb.extract_copyable(f"Segredo criado:\n{segredo}\nGuarde") == segredo
+    assert gb.extract_copyable("GS Boost 0.5.1") == "GS Boost 0.5.1"
+
+
+def test_main_gerar_key_admin_emite_saida(monkeypatch, tmp_path):
+    import gabriel_boost as gb
+    capturado = {}
+    monkeypatch.setattr(gb, "emit_cli_output",
+                        lambda text, title=gb.APP_NAME:
+                        capturado.update(text=text, title=title))
+    monkeypatch.setenv("GSBOOST_SECRET", "segredo-de-teste")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["GSBoost.exe", "--gerar-key-admin"])
+    assert gb.main() == 0
+    key = gb.extract_copyable(capturado["text"])
+    assert key.startswith("GSB-")
+    assert gb.parse_key(key, secret="segredo-de-teste")["tipo"] == "admin"
+    # comando inválido: erro vira saída tratável, código 2
+    monkeypatch.setattr("sys.argv", ["GSBoost.exe", "--nao-existe"])
+    assert gb.main() == 2
+    assert "Erro:" in capturado["text"]

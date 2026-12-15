@@ -4454,8 +4454,137 @@ def _launch_gui_once(theme_name: str) -> str | None:
     return restart["theme"]
 
 
+
+# ---------------------------------------------------------------------------
+# Saída de comandos CLI no .exe --windowed (v0.5.1)
+# O executável publicado é windowed: não tem stdout (nem com "> arquivo",
+# o arquivo sai em branco). Comandos como --gerar-key-admin então mostram
+# o resultado numa caixa de diálogo copiável; no console (python ...),
+# imprimem normalmente.
+# ---------------------------------------------------------------------------
+
+def cli_output_mode(stdout: Any = None, frozen: bool | None = None) -> str:
+    """'dialog' quando não há stdout confiável (exe windowed), senão
+    'console'."""
+    if frozen is None:
+        frozen = bool(getattr(sys, "frozen", False))
+    if frozen:
+        return "dialog"
+    stream = sys.stdout if stdout is None else stdout
+    if stream is None or getattr(stream, "closed", False):
+        return "dialog"
+    if not hasattr(stream, "write"):
+        return "dialog"
+    return "console"
+
+
+def extract_copyable(text: str) -> str:
+    """Trecho que o botão Copiar leva: a key/segredo, se houver um no
+    texto; senão o texto inteiro."""
+    match = re.search(r"GSB(?:-[A-Z2-7]{4,}){3,}", text or "")
+    if match:
+        return match.group(0)
+    match = re.search(r"\b[0-9a-f]{64}\b", text or "")
+    if match:
+        return match.group(0)
+    return (text or "").strip()
+
+
+def _cli_output_dialog(text: str, title: str) -> str:
+    """Caixa com o resultado selecionável + botão Copiar (tema do app)."""
+    import tkinter as tk
+
+    theme_name = load_theme()
+    pal = theme_palette(theme_name)
+    root = tk.Tk()
+    root.title(title)
+    root.configure(bg=pal["BG"])
+    _apply_window_icon(root)
+    root.geometry(centered_geometry(540, 380, root.winfo_screenwidth(),
+                                    root.winfo_screenheight()))
+    if _frameless(root):
+        _make_titlebar(root, theme_name, pal, title, "ativacao",
+                       root.destroy)
+    copyable = extract_copyable(text)
+    tk.Label(root, text=title, font=("Segoe UI", 13, "bold"),
+             fg=pal["FG"], bg=pal["BG"]).pack(pady=(14, 4))
+    if copyable and copyable != text.strip():
+        entry = tk.Entry(root, bg=pal["INPUT_BG"], fg=pal["FG"],
+                         insertbackground=pal["ACCENT"], relief="flat",
+                         justify="center", font=("Consolas", 11),
+                         highlightthickness=1,
+                         highlightbackground=pal["CARD_EDGE"],
+                         highlightcolor=pal["ACCENT"],
+                         disabledbackground=pal["INPUT_BG"],
+                         disabledforeground=pal["FG"],
+                         readonlybackground=pal["INPUT_BG"])
+        entry.insert(0, copyable)
+        entry.config(state="readonly")
+        entry.pack(fill="x", padx=24, ipady=8, pady=(4, 8))
+    box = tk.Text(root, height=8, wrap="word", bg=pal["OUTPUT_BG"],
+                  fg=pal["OUTPUT_FG"], relief="flat",
+                  font=("Consolas", 10), padx=10, pady=8)
+    box.insert("1.0", text)
+    box.config(state="disabled")  # selecionável, não editável
+    box.pack(fill="both", expand=True, padx=24, pady=(0, 8))
+    status = tk.Label(root, text="", font=("Segoe UI", 9),
+                      fg=pal["MUTED"], bg=pal["BG"])
+    status.pack()
+    bar = tk.Frame(root, bg=pal["BG"])
+    bar.pack(pady=(2, 14))
+
+    def do_copy() -> None:
+        root.clipboard_clear()
+        root.clipboard_append(copyable)
+        root.update()  # garante a área de transferência no Windows
+        status.config(text="Copiado. Cole onde precisar (Ctrl+V).")
+
+    tk.Button(bar, text="Copiar", command=do_copy, bg=pal["ACCENT"],
+              fg="#ffffff", activebackground=pal["ACCENT2"],
+              activeforeground="#ffffff", relief="flat", padx=26, pady=8,
+              cursor="hand2",
+              font=("Segoe UI", 11, "bold")).pack(side="left", padx=6)
+    tk.Button(bar, text="Fechar", command=root.destroy,
+              bg=pal["BTN_BG"], fg=pal["FG"],
+              activebackground=pal["BTN_ACTIVE"],
+              activeforeground=pal["FG"], relief="flat", padx=26, pady=8,
+              cursor="hand2",
+              font=("Segoe UI", 11, "bold")).pack(side="left", padx=6)
+    root.mainloop()
+    return "dialog"
+
+
+def emit_cli_output(text: str, title: str = APP_NAME) -> str:
+    """Mostra a saída do comando: print no console, diálogo no exe
+    windowed, arquivo como último recurso. Retorna o meio usado."""
+    text = (text or "").rstrip("\n")
+    if cli_output_mode() == "console":
+        try:
+            print(text, flush=True)
+            return "console"
+        except Exception:
+            pass
+    try:
+        return _cli_output_dialog(text, title)
+    except Exception:
+        path = app_data_dir() / "gsboost-saida.txt"
+        path.write_text(text + "\n", encoding="utf-8")
+        return f"arquivo:{path}"
+
+
+class _CliParser(argparse.ArgumentParser):
+    """argparse sem imprimir/exit direto: erro vira saída tratável
+    (no exe windowed, stderr também não existe)."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise ValueError(message)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=f"{APP_NAME} {VERSION}")
+    parser = _CliParser(add_help=False,
+                        description=f"{APP_NAME} {VERSION}")
+    parser.add_argument("--help", "-h", action="store_true",
+                        help="mostra esta ajuda")
     parser.add_argument("--scan", action="store_true", help="diagnóstico somente leitura")
     parser.add_argument("--apply-safe", action="store_true",
                         help="aplica os tweaks marcados como padrão + plano de energia")
@@ -4491,25 +4620,36 @@ def main() -> int:
     parser.add_argument("--gerar-key", type=int, metavar="DIAS",
                         choices=list(KEY_DURATIONS),
                         help="gera key de cliente (1, 7, 30 ou 365 dias)")
-    args = parser.parse_args()
+    try:
+        args = parser.parse_args()
+    except ValueError as exc:
+        emit_cli_output(f"Erro: {exc}\n\n{parser.format_help()}",
+                        f"{APP_NAME} — comando inválido")
+        return 2
+    out: list[str] = []
+    title = APP_NAME
 
-    if args.version:
-        print(f"{APP_NAME} {VERSION}")
+    if args.help:
+        out.append(parser.format_help())
+    elif args.version:
+        out.append(f"{APP_NAME} {VERSION}")
     elif args.ativar:
         try:
             status = activate_key(args.ativar.strip())
         except ValueError as exc:
-            print(f"Erro: {exc}")
+            out.append(f"Erro: {exc}")
+            emit_cli_output("\n".join(out), f"{APP_NAME} — ativação")
             return 1
-        print(f"Ativado: {license_label(status)}")
+        out.append(f"Ativado: {license_label(status)}")
     elif args.licenca:
         status = license_status()
-        print(json.dumps({**status, "rotulo": license_label(status)},
+        out.append(json.dumps({**status, "rotulo": license_label(status)},
                          indent=2, ensure_ascii=False))
     elif args.gerar_segredo:
+        title = f"{APP_NAME} — segredo de assinatura"
         path = secret_file_path()
         if path.exists() and path.read_text(encoding="utf-8").strip():
-            print(f"Segredo já existe em {path} (não vou sobrescrever).")
+            out.append(f"Segredo já existe em {path} (não vou sobrescrever).")
         else:
             value = secrets.token_hex(32)
             path.write_text(value + "\n", encoding="utf-8")
@@ -4517,60 +4657,65 @@ def main() -> int:
                 path.chmod(0o600)
             except OSError:
                 pass
-            print(f"Segredo criado em {path}:\n{value}\n"
+            out.append(f"Segredo criado em {path}:\n{value}\n"
                   "Guarde bem: cadastre o MESMO valor como secret "
                   "GSBOOST_SIGNING_SECRET no GitHub (Settings → Secrets "
                   "and variables → Actions) e nunca commite esse valor.")
     elif args.gerar_key_admin or args.gerar_key:
+        title = f"{APP_NAME} — key gerada"
         configured = configured_secret()
         if not configured:
-            print("Erro: nenhum segredo configurado. Rode --gerar-segredo "
+            out.append("Erro: nenhum segredo configurado. Rode --gerar-segredo "
                   "primeiro (ou defina GSBOOST_SECRET). Sem isso a key "
                   "seria gerada com o segredo de desenvolvimento e não "
                   "valeria no .exe publicado.")
+            emit_cli_output("\n".join(out), f"{APP_NAME} — gerar key")
             return 1
         secret, origin = configured
         if args.gerar_key_admin:
-            print(generate_and_record_key(tipo="admin", secret=secret))
+            out.append(generate_and_record_key(tipo="admin", secret=secret))
         else:
-            print(generate_and_record_key(tipo="cliente",
+            out.append(generate_and_record_key(tipo="cliente",
                                           dias=args.gerar_key,
                                           secret=secret))
-        print(f"(segredo lido de: {origin})", file=sys.stderr)
+        out.append(f"(segredo lido de: {origin})")
     elif args.check_update:
-        print(_safe_update_check())
+        out.append(_safe_update_check())
     elif args.update:
-        print(_safe_update_install())
+        out.append(_safe_update_install())
     elif args.scan:
-        print(json.dumps(scan_system(), indent=2, ensure_ascii=False))
+        out.append(json.dumps(scan_system(), indent=2, ensure_ascii=False))
     elif args.apply_safe:
         ids = {t.id for t in all_tweaks() if t.default}
-        print("\n".join(apply_tweaks(ids, dry_run=args.dry_run)))
+        out.append("\n".join(apply_tweaks(ids, dry_run=args.dry_run)))
     elif args.restore:
-        print("\n".join(restore_all(dry_run=args.dry_run)))
+        out.append("\n".join(restore_all(dry_run=args.dry_run)))
     elif args.overview:
-        print(json.dumps(overview_info(), indent=2, ensure_ascii=False))
+        out.append(json.dumps(overview_info(), indent=2, ensure_ascii=False))
     elif args.admin_log:
-        print(read_admin_log())
+        out.append(read_admin_log())
     elif args.input_lag:
-        print(input_lag_report()["relatorio"])
+        out.append(input_lag_report()["relatorio"])
     elif args.rede:
-        print(json.dumps({"rede": network_info(),
+        out.append(json.dumps({"rede": network_info(),
                           "ping_1_1_1_1": ping_test("1.1.1.1", 20)},
                          indent=2, ensure_ascii=False))
     elif args.mtu:
-        print(json.dumps(mtu_test(), indent=2, ensure_ascii=False))
+        out.append(json.dumps(mtu_test(), indent=2, ensure_ascii=False))
     elif args.checklist:
         info, items = home_data()
-        print(json.dumps({"pc": info, "resumo": checklist_summary(items),
+        out.append(json.dumps({"pc": info, "resumo": checklist_summary(items),
                           "checklist": items}, indent=2, ensure_ascii=False))
     elif args.cleanup_preview:
-        print(cleanup_temp(dry_run=True))
+        out.append(cleanup_temp(dry_run=True))
     elif IS_WINDOWS:
         launch_gui()
+        return 0
     else:
-        parser.print_help()
-        print("\nInterface gráfica disponível apenas no Windows.")
+        out.append(parser.format_help())
+        out.append("Interface gráfica disponível apenas no Windows.")
+    if out:
+        emit_cli_output("\n".join(out), title)
     return 0
 
 
