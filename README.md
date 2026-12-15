@@ -177,7 +177,7 @@ git push origin main --tags
   `DEFAULT_UPDATE_MANIFEST_URL` pelo usuário real do GitHub.
 
 
-## Novidades da v0.5 — layout novo, toggles e login do Administrador
+## Novidades da v0.5 — layout novo, toggles, keys e temas
 
 - **Layout tecnológico**: tema escuro premium, barra lateral de navegação
   com hover/estado ativo, cards arredondados, destaque **vermelho neon sobre preto** e
@@ -188,14 +188,23 @@ git push origin main --tags
   reverte **aquele tweak** individualmente, com backup prévio dos valores
   originais e registro no log do Administrador. Simulação e "Reverter
   tudo" continuam acessíveis em cada página.
-- **Login da área de Administrador**: na primeira vez você cria uma senha
-  (com confirmação); depois ela desbloqueia a página na sessão, com botão
-  de bloquear de novo e opção de trocar a senha. Guardamos apenas o
-  **hash PBKDF2-HMAC-SHA256 com salt** em
-  `%LOCALAPPDATA%\GSBoost\admin.json` — nunca a senha em texto puro.
-  É uma **trava local de conveniência, não segurança forte**: quem tem
-  acesso ao seu usuário do Windows pode apagar o `admin.json` e criar
-  outra senha.
+- **Ativação por key (sem login/senha)**: ao abrir sem ativação válida,
+  o app pede uma **key** no formato
+  `GSB-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX` (payload assinado com
+  HMAC-SHA256: tipo cliente/admin, duração, emissão e id). Key válida
+  fica registrada neste PC (`licenca.json`, só o hash da key) e não é
+  pedida de novo enquanto estiver válida; expirada, o app pede uma nova.
+  A validade conta a partir da **ativação**. O cabeçalho mostra o status
+  (ex.: "Cliente · 23 dias restantes" ou "Admin · permanente").
+  CLI: `--ativar KEY` e `--licenca`.
+- **Painel de Administrador só com key admin** (permanente): para
+  clientes a página nem aparece na sidebar. No painel, gerador de keys
+  de **1, 7, 30 e 365 dias** (e key admin, com confirmação), botão
+  copiar e histórico local das keys geradas (id/tipo/validade — a key
+  em si não fica guardada).
+- **Tema dark/white**: seletor na barra superior, preferência salva em
+  `preferencias.json` e aplicada na hora (padrão dark, vermelho neon
+  como destaque nos dois temas).
 - **Sem janela de console/PowerShell**: todos os comandos internos
   (PowerShell, `powercfg`, `ping`, `reg`) rodam ocultos via
   `CREATE_NO_WINDOW` + `STARTUPINFO` oculto, por um helper central.
@@ -235,7 +244,9 @@ release oficial do repositório.
    do código, que subiu para `0.5.0`).
 3. Confira a sidebar e os cards; ligue/desligue um tweak seguro (ex.:
    Game Mode) e veja o log na página Administrador.
-4. Crie a senha do Administrador, bloqueie e desbloqueie de novo.
+4. Ative com a key admin, gere uma key de 1 dia no painel e
+   confira o histórico; feche e reabra o app (não deve pedir
+   key de novo). Alterne o tema dark/white na barra superior.
 5. Observe que nenhuma janela de PowerShell/console abre durante o uso.
 
 
@@ -246,7 +257,7 @@ executável publicado passa a ser **`GSBoost.exe`**. O repositório continua
 `gwsouza/gabrielboost` (a URL do manifesto `update.json` não muda). Dados
 existentes são preservados: se a pasta antiga
 `%LOCALAPPDATA%\GabrielBoost` existir, ela continua sendo usada para
-backup, log e senha do Administrador; instalações novas usam
+backup, log e ativação; instalações novas usam
 `%LOCALAPPDATA%\GSBoost`.
 
 **Impacto no atualizador:** o `update.json` gerado pela fábrica aponta
@@ -285,3 +296,33 @@ uma vez. Daí em diante, atualizações seguem automáticas.
   no Hz máximo detectado e conexão por cabo. No topo, o resumo
   **"X de Y otimizações ativas"** com barra de progresso; clicar num
   item leva à página correspondente. CLI: `--checklist`.
+
+### Keys: bootstrap da key admin e o segredo de assinatura
+
+O segredo que assina as keys **nunca vai para o repositório**. Ele vive
+em três lugares que precisam ter o **mesmo valor**: seu PC
+(`~/.gsboost-secret` ou variável `GSBOOST_SECRET`), o secret
+`GSBOOST_SIGNING_SECRET` do GitHub (injetado no `.exe` pela fábrica —
+ver `docs/workflow-v0.5.md`) e o seu cofre de senhas.
+
+Primeira vez (Gabriel):
+
+1. `GSBoost.exe --gerar-segredo` (ou `python gabriel_boost.py
+   --gerar-segredo`) — cria `~/.gsboost-secret` e mostra o valor.
+2. Cadastre esse valor no GitHub: repositório → Settings → Secrets and
+   variables → Actions → New repository secret →
+   `GSBOOST_SIGNING_SECRET`.
+3. `GSBoost.exe --gerar-key-admin` — imprime a sua key admin permanente.
+   Guarde a key e o segredo; sem o segredo não dá para gerar keys novas
+   que o `.exe` publicado reconheça (trocar o segredo invalida as keys
+   já emitidas).
+4. Ative o app com a key admin e gere as keys dos clientes pelo painel.
+
+**Limitação honesta do licenciamento offline:** a validação é 100%
+offline (assinatura HMAC dentro da key). Quem extrair o segredo de
+dentro do `.exe` consegue forjar keys, e "uso único" de verdade —
+impedir a mesma key em vários PCs, revogar, transferir — exige um
+**servidor de licenças**. O código já tem a camada `LicenseProvider`
+para plugar a validação online depois (rumo à 1.0) sem reescrever a
+interface. Até lá, trate a key como um código de acesso com validade,
+não como DRM inviolável.

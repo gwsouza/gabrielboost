@@ -4,3 +4,5 @@ dist/
 build/
 *.spec
 update.json
+_gsboost_secret.py
+.gsboost-secret

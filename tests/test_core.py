@@ -106,37 +106,94 @@ def test_version_0_5_0():
     assert is_newer(VERSION, "0.4.1")
 
 
-def test_hash_senha_criar_verificar_rejeitar():
-    from gabriel_boost import hash_password, verify_password
-    record = hash_password("senha-segura", iterations=1_000)
-    assert record["hash"] != "senha-segura"
-    assert "senha-segura" not in str(record)
-    assert verify_password("senha-segura", record)
-    assert not verify_password("senha-errada", record)
-    # salts diferentes geram hashes diferentes para a mesma senha
-    other = hash_password("senha-segura", iterations=1_000)
-    assert other["salt"] != record["salt"]
-    assert other["hash"] != record["hash"]
+SECRET_TESTE = "segredo-de-teste"
 
 
-def test_admin_password_roundtrip(tmp_path, monkeypatch):
+def test_key_cliente_duracoes_e_formato():
+    import re
     import gabriel_boost as gb
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    assert not gb.has_admin_password()
-    gb.set_admin_password("minha-senha")
-    assert gb.has_admin_password()
-    assert gb.check_admin_password("minha-senha")
-    assert not gb.check_admin_password("outra-senha")
-    raw = gb.admin_file().read_text(encoding="utf-8")
-    assert "minha-senha" not in raw
+    for dias in gb.KEY_DURATIONS:
+        key = gb.generate_key("cliente", dias, secret=SECRET_TESTE,
+                              now=1_700_000_000)
+        assert re.fullmatch(r"GSB(-[A-Z2-7]{8}){4}", key)
+        info = gb.parse_key(key, secret=SECRET_TESTE)
+        assert info["tipo"] == "cliente"
+        assert info["dias"] == dias
+        assert not info["permanente"]
+    # aceita colar com espaços/minúsculas
+    key = gb.generate_key("cliente", 30, secret=SECRET_TESTE)
+    assert gb.parse_key(" " + key.lower() + " ",
+                        secret=SECRET_TESTE)["dias"] == 30
 
 
-def test_admin_password_curta_rejeitada(tmp_path, monkeypatch):
+def test_key_admin_permanente():
+    import gabriel_boost as gb
+    key = gb.generate_key("admin", secret=SECRET_TESTE, now=1_700_000_000)
+    info = gb.parse_key(key, secret=SECRET_TESTE)
+    assert info["tipo"] == "admin"
+    assert info["permanente"] and info["dias"] == 0
+
+
+def test_key_adulterada_e_segredo_errado_rejeitados():
     import pytest
     import gabriel_boost as gb
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    key = gb.generate_key("cliente", 7, secret=SECRET_TESTE)
+    adulterada = key[:-1] + ("A" if key[-1] != "A" else "B")
     with pytest.raises(ValueError):
-        gb.set_admin_password("123")
+        gb.parse_key(adulterada, secret=SECRET_TESTE)
+    with pytest.raises(ValueError):
+        gb.parse_key(key, secret="outro-segredo")
+    with pytest.raises(ValueError):
+        gb.parse_key("GSB-XXXX", secret=SECRET_TESTE)
+    with pytest.raises(ValueError):
+        gb.generate_key("cliente", 15, secret=SECRET_TESTE)
+
+
+def test_ativacao_persistida_e_expiracao(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("GSBOOST_SECRET", SECRET_TESTE)
+    assert not gb.license_status()["ativa"]
+    key = gb.generate_key("cliente", 7, secret=SECRET_TESTE,
+                          now=1_700_000_000)
+    status = gb.activate_key(key, now=1_700_000_000)
+    assert status["ativa"] and status["dias_restantes"] == 7
+    # persistida: nova leitura continua ativa, sem pedir key de novo
+    status = gb.license_status(now=1_700_000_000 + 3 * 86400)
+    assert status["ativa"] and status["dias_restantes"] == 4
+    assert "4 dias" in gb.license_label(status)
+    # expirada volta a pedir key nova
+    status = gb.license_status(now=1_700_000_000 + 8 * 86400)
+    assert not status["ativa"] and status["motivo"] == "expirada"
+    # arquivo de ativação não guarda a key em texto puro
+    assert key not in gb.license_file().read_text(encoding="utf-8")
+
+
+def test_admin_visibilidade_e_historico(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("GSBOOST_SECRET", SECRET_TESTE)
+    cliente = {"ativa": True, "tipo": "cliente"}
+    admin = {"ativa": True, "tipo": "admin", "permanente": True}
+    assert "Administrador" not in gb.visible_pages(cliente)
+    assert "Administrador" in gb.visible_pages(admin)
+    assert "Administrador" not in gb.visible_pages({"ativa": False})
+    key = gb.generate_and_record_key("cliente", 30, secret=SECRET_TESTE)
+    history = gb.generated_keys_history()
+    assert history and history[-1]["dias"] == 30
+    assert key not in str(history)  # histórico não expõe a key
+
+
+def test_tema_dark_white_persistencia(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert gb.load_theme() == "dark"  # padrão
+    assert gb.save_theme("white") == "white"
+    assert gb.load_theme() == "white"
+    assert gb.theme_palette("white")["BG"] != gb.theme_palette("dark")["BG"]
+    # destaque vermelho neon nos dois temas
+    assert int(gb.theme_palette("white")["ACCENT"][1:3], 16) > 200
+    assert gb.save_theme("roxo") == "dark"  # inválido cai no padrão
 
 
 def test_hidden_subprocess_kwargs():
@@ -174,7 +231,7 @@ def test_rebrand_gs_boost_e_compat_dados(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     # instalação nova usa GSBoost
     assert gb.app_data_dir().name == "GSBoost"
-    # com a pasta antiga existente, ela é reaproveitada (backup/log/senha)
+    # com a pasta antiga existente, ela é reaproveitada (backup/log/ativação)
     (tmp_path / "GabrielBoost").mkdir()
     assert gb.app_data_dir().name == "GabrielBoost"
     assert gb.backup_file().parent.name == "GabrielBoost"

@@ -1263,20 +1263,35 @@ def set_power_plan(enabled: bool) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Senha local do Administrador (trava de conveniência, NÃO segurança forte)
-# Guardamos apenas hash PBKDF2-HMAC-SHA256 com salt aleatório.
+# Licenciamento por key (assinada, validação offline) + temas
+#
+# Formato: GSB-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX
+#   payload (10 bytes): versão | tipo (cliente/admin) | duração em dias
+#                       (0 = permanente) | emissão (dias desde epoch) | id
+#   assinatura: HMAC-SHA256(payload) truncada em 10 bytes
+# Tudo em base32 (sem caracteres ambíguos de digitação além do alfabeto).
+#
+# LIMITAÇÃO HONESTA: validação 100% offline pode ser contornada por quem
+# extrair o segredo de assinatura de dentro do .exe, e "uso único" de
+# verdade (impedir a mesma key em vários PCs, revogar, etc.) exige um
+# servidor de licenças. A camada LicenseProvider existe para plugar a
+# validação online depois (rumo à 1.0) sem reescrever a interface.
 # ---------------------------------------------------------------------------
 
-ADMIN_PBKDF2_ITERATIONS = 200_000
-ADMIN_MIN_PASSWORD = 6
+import base64 as _base64
+import math as _math
+
+KEY_PREFIX = "GSB"
+KEY_DURATIONS = (1, 7, 30, 365)
+_DEV_SECRET = "gsboost-segredo-de-desenvolvimento-nao-usar-em-producao"
 
 
 def app_data_dir() -> Path:
     """Pasta de dados (%LOCALAPPDATA%\\GSBoost).
 
     Compatibilidade: se a pasta do nome antigo (GabrielBoost) já existir,
-    continua usando ela — backup, log e senha do Administrador não se perdem
-    na troca de nome.
+    continua usando ela — backup, log e ativação não se perdem na troca
+    de nome.
     """
     base = Path(os.environ.get("LOCALAPPDATA") or str(Path.home()))
     legacy = base / LEGACY_APP_NAME
@@ -1285,46 +1300,291 @@ def app_data_dir() -> Path:
     return folder
 
 
-def admin_file() -> Path:
-    return app_data_dir() / "admin.json"
+def secret_file_path() -> Path:
+    return Path.home() / ".gsboost-secret"
 
 
-def hash_password(password: str, salt: bytes | None = None,
-                  iterations: int = ADMIN_PBKDF2_ITERATIONS) -> dict:
-    salt = salt or secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
-                                 salt, iterations)
-    return {"algoritmo": "pbkdf2_hmac_sha256", "iteracoes": iterations,
-            "salt": salt.hex(), "hash": digest.hex()}
-
-
-def verify_password(password: str, record: dict) -> bool:
+def configured_secret() -> tuple[str, str] | None:
+    """Segredo configurado fora do repositório: env ou arquivo local."""
+    env = os.environ.get("GSBOOST_SECRET", "").strip()
+    if env:
+        return env, "variável de ambiente GSBOOST_SECRET"
     try:
-        candidate = hash_password(password, bytes.fromhex(record["salt"]),
-                                  int(record["iteracoes"]))
-    except (KeyError, ValueError, TypeError):
-        return False
-    return hmac.compare_digest(candidate["hash"], str(record.get("hash", "")))
+        text = secret_file_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        text = ""
+    if text:
+        return text, f"arquivo {secret_file_path()}"
+    return None
 
 
-def has_admin_password() -> bool:
-    return admin_file().exists()
+def signing_secret() -> tuple[str, str]:
+    """Segredo de assinatura e sua origem.
 
-
-def set_admin_password(password: str) -> None:
-    if len(password or "") < ADMIN_MIN_PASSWORD:
-        raise ValueError(f"A senha precisa de pelo menos "
-                         f"{ADMIN_MIN_PASSWORD} caracteres.")
-    admin_file().write_text(json.dumps(hash_password(password), indent=2),
-                            encoding="utf-8")
-
-
-def check_admin_password(password: str) -> bool:
+    Ordem: GSBOOST_SECRET (env) → ~/.gsboost-secret → módulo gerado no
+    build (_gsboost_secret, injetado pelo workflow a partir do secret do
+    GitHub) → segredo de DESENVOLVIMENTO (só para dev/testes locais;
+    keys geradas com ele NÃO valem no .exe publicado com outro segredo).
+    """
+    configured = configured_secret()
+    if configured:
+        return configured
     try:
-        record = json.loads(admin_file().read_text(encoding="utf-8"))
+        import _gsboost_secret  # type: ignore
+        value = str(getattr(_gsboost_secret, "SECRET", "")).strip()
+        if value:
+            return value, "módulo gerado no build"
+    except ImportError:
+        pass
+    return _DEV_SECRET, "segredo de DESENVOLVIMENTO"
+
+
+def _b32encode(data: bytes) -> str:
+    return _base64.b32encode(data).decode("ascii").rstrip("=")
+
+
+def _b32decode(text: str) -> bytes:
+    return _base64.b32decode(text + "=" * (-len(text) % 8))
+
+
+def _key_signature(payload: bytes, secret: str) -> bytes:
+    return hmac.new(secret.encode("utf-8"), payload,
+                    hashlib.sha256).digest()[:10]
+
+
+def generate_key(tipo: str = "cliente", dias: int = 30,
+                 secret: str | None = None, now: float | None = None,
+                 key_id: bytes | None = None) -> str:
+    """Gera uma key assinada. tipo: 'cliente' ou 'admin' (permanente)."""
+    if tipo not in ("cliente", "admin"):
+        raise ValueError("tipo deve ser 'cliente' ou 'admin'")
+    if tipo == "admin":
+        dias = 0  # admin é sempre permanente
+    elif dias not in KEY_DURATIONS:
+        raise ValueError(f"duração deve ser uma de {KEY_DURATIONS} dias")
+    secret = secret if secret is not None else signing_secret()[0]
+    issued_days = int((now if now is not None else time.time()) // 86400)
+    payload = (bytes([1, 1 if tipo == "admin" else 0])
+               + int(dias).to_bytes(2, "big")
+               + issued_days.to_bytes(3, "big")
+               + (key_id or secrets.token_bytes(3)))
+    body = _b32encode(payload) + _b32encode(_key_signature(payload, secret))
+    groups = "-".join(body[i:i + 8] for i in range(0, len(body), 8))
+    return f"{KEY_PREFIX}-{groups}"
+
+
+def parse_key(key: str, secret: str | None = None) -> dict:
+    """Valida formato + assinatura e devolve os dados da key.
+
+    Levanta ValueError com mensagem amigável se inválida/adulterada.
+    """
+    secret = secret if secret is not None else signing_secret()[0]
+    body = re.sub(r"[^A-Za-z2-7]", "", str(key or "")).upper()
+    if body.startswith(KEY_PREFIX):
+        body = body[len(KEY_PREFIX):]
+    if len(body) != 32:
+        raise ValueError("Key inválida: confira se copiou a key inteira "
+                         f"(formato {KEY_PREFIX}-XXXXXXXX-XXXXXXXX-"
+                         "XXXXXXXX-XXXXXXXX).")
+    try:
+        payload = _b32decode(body[:16])
+        signature = _b32decode(body[16:])
+    except Exception:
+        raise ValueError("Key inválida: caracteres não reconhecidos.")
+    if len(payload) != 10 or not hmac.compare_digest(
+            signature, _key_signature(payload, secret)):
+        raise ValueError("Key inválida ou adulterada (assinatura não confere).")
+    version, kind = payload[0], payload[1]
+    if version != 1 or kind not in (0, 1):
+        raise ValueError("Key inválida: versão/tipo desconhecido.")
+    dias = int.from_bytes(payload[2:4], "big")
+    return {
+        "tipo": "admin" if kind == 1 else "cliente",
+        "dias": dias,
+        "permanente": dias == 0,
+        "emitida_em": int.from_bytes(payload[4:7], "big") * 86400,
+        "id": payload[7:10].hex(),
+    }
+
+
+def license_file() -> Path:
+    return app_data_dir() / "licenca.json"
+
+
+def generated_keys_file() -> Path:
+    return app_data_dir() / "keys_geradas.json"
+
+
+class LicenseProvider:
+    """Camada de licenciamento. Hoje: offline assinado.
+
+    Para a 1.0, uma implementação online (servidor) pode substituir esta
+    classe mantendo validate/activate/status — é lá que "uso único" e
+    revogação de verdade acontecem.
+    """
+
+    def validate(self, key: str) -> dict:
+        return parse_key(key)
+
+    def activate(self, key: str, now: float | None = None) -> dict:
+        info = self.validate(key)
+        now = time.time() if now is None else now
+        record = {
+            "key_hash": hashlib.sha256(
+                re.sub(r"[^A-Za-z2-7]", "", key).upper()
+                .encode("utf-8")).hexdigest(),
+            "tipo": info["tipo"],
+            "dias": info["dias"],
+            "permanente": info["permanente"],
+            "id": info["id"],
+            "emitida_em": info["emitida_em"],
+            "ativada_em": now,
+            "expira_em": None if info["permanente"]
+                         else now + info["dias"] * 86400,
+        }
+        license_file().write_text(json.dumps(record, indent=2),
+                                  encoding="utf-8")
+        log_event("LICENCA_ATIVADA",
+                  f"tipo={info['tipo']} dias={info['dias']} id={info['id']}")
+        return self.status(now=now)
+
+    def status(self, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        try:
+            record = json.loads(license_file().read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            return {"ativa": False, "motivo": "sem_ativacao",
+                    "mensagem": "Nenhuma key ativada neste PC."}
+        expira = record.get("expira_em")
+        if expira is not None and now >= float(expira):
+            return {"ativa": False, "motivo": "expirada",
+                    "tipo": record.get("tipo"), "id": record.get("id"),
+                    "expira_em": expira,
+                    "mensagem": "Sua key expirou. Ative uma key nova "
+                                "para continuar usando o GS Boost."}
+        restantes = None if expira is None else max(
+            0, _math.ceil((float(expira) - now) / 86400))
+        return {"ativa": True, "tipo": record.get("tipo"),
+                "permanente": bool(record.get("permanente")),
+                "dias": record.get("dias"), "id": record.get("id"),
+                "ativada_em": record.get("ativada_em"),
+                "expira_em": expira, "dias_restantes": restantes}
+
+
+LICENSE = LicenseProvider()
+
+
+def activate_key(key: str, now: float | None = None) -> dict:
+    return LICENSE.activate(key, now=now)
+
+
+def license_status(now: float | None = None) -> dict:
+    return LICENSE.status(now=now)
+
+
+def license_label(status: dict) -> str:
+    """Texto curto do status para sidebar/cabeçalho."""
+    if not status.get("ativa"):
+        return "Sem ativação"
+    if status.get("tipo") == "admin" or status.get("permanente"):
+        return "Admin · permanente"
+    dias = status.get("dias_restantes")
+    return f"Cliente · {dias} dia" + ("s restantes" if dias != 1
+                                       else " restante")
+
+
+def visible_pages(status: dict) -> list[str]:
+    """Páginas da sidebar: Administrador só para key admin."""
+    pages = ["Visão geral", "Windows", "Registro", "Mouse", "CS2",
+             "Rede", "Input Lag"]
+    if status.get("ativa") and status.get("tipo") == "admin":
+        pages.append("Administrador")
+    return pages
+
+
+def generated_keys_history() -> list[dict]:
+    try:
+        data = json.loads(generated_keys_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
     except (ValueError, OSError):
-        return False
-    return verify_password(password or "", record)
+        return []
+
+
+def generate_and_record_key(tipo: str = "cliente", dias: int = 30,
+                            secret: str | None = None,
+                            now: float | None = None) -> str:
+    """Gera a key e registra no histórico local (sem guardar a key)."""
+    key = generate_key(tipo=tipo, dias=dias, secret=secret, now=now)
+    info = parse_key(key, secret=secret)
+    history = generated_keys_history()
+    history.append({
+        "id": info["id"], "tipo": info["tipo"], "dias": info["dias"],
+        "permanente": info["permanente"],
+        "gerada_em": time.time() if now is None else now,
+    })
+    generated_keys_file().write_text(
+        json.dumps(history, indent=2), encoding="utf-8")
+    log_event("KEY_GERADA",
+              f"tipo={info['tipo']} dias={info['dias']} id={info['id']}")
+    return key
+
+
+# ---------------------------------------------------------------------------
+# Temas dark / white (preferência salva, padrão dark)
+# ---------------------------------------------------------------------------
+
+THEMES = {
+    "dark": {
+        "BG": "#070708", "SIDEBAR": "#0c0c0e", "CARD": "#121215",
+        "CARD_EDGE": "#3a151c", "FG": "#f5ecec", "MUTED": "#a89a9d",
+        "ACCENT": "#ff2a3c", "ACCENT2": "#ff6b4a", "OFF": "#33262a",
+        "NAV_ACTIVE": "#2e1016", "NAV_HOVER": "#1c0d11",
+        "OUTPUT_BG": "#0a0708", "OUTPUT_FG": "#f0d7da",
+        "BTN_BG": "#241116", "BTN_ACTIVE": "#3a1820",
+        "OK": "#2ee66b", "INPUT_BG": "#121215",
+    },
+    "white": {
+        "BG": "#f4f4f6", "SIDEBAR": "#ffffff", "CARD": "#ffffff",
+        "CARD_EDGE": "#f0c9ce", "FG": "#1b1517", "MUTED": "#6d5f63",
+        "ACCENT": "#e8102a", "ACCENT2": "#ff5a3c", "OFF": "#d8ccd0",
+        "NAV_ACTIVE": "#ffe3e7", "NAV_HOVER": "#fff0f2",
+        "OUTPUT_BG": "#ffffff", "OUTPUT_FG": "#33272b",
+        "BTN_BG": "#ffe3e7", "BTN_ACTIVE": "#ffc9d1",
+        "OK": "#0d9d4c", "INPUT_BG": "#ffffff",
+    },
+}
+
+
+def preferences_file() -> Path:
+    return app_data_dir() / "preferencias.json"
+
+
+def load_theme() -> str:
+    try:
+        data = json.loads(preferences_file().read_text(encoding="utf-8"))
+        theme = str(data.get("tema", "dark"))
+    except (ValueError, OSError):
+        theme = "dark"
+    return theme if theme in THEMES else "dark"
+
+
+def save_theme(theme: str) -> str:
+    theme = theme if theme in THEMES else "dark"
+    try:
+        data = json.loads(preferences_file().read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except (ValueError, OSError):
+        data = {}
+    data["tema"] = theme
+    preferences_file().write_text(json.dumps(data, indent=2),
+                                  encoding="utf-8")
+    return theme
+
+
+def theme_palette(theme: str) -> dict:
+    return THEMES[theme if theme in THEMES else "dark"]
+
 
 
 # ---------------------------------------------------------------------------
@@ -1349,19 +1609,30 @@ def _safe_update_install() -> str:
 
 
 def launch_gui() -> None:
+    theme = load_theme()
+    while True:
+        restart_theme = _launch_gui_once(theme)
+        if not restart_theme:
+            break
+        theme = restart_theme
+
+
+def _launch_gui_once(theme_name: str) -> str | None:
+    """Uma janela do app. Retorna o tema para reabrir (troca de tema ou
+    ativação concluída) ou None ao fechar de vez."""
     import tkinter as tk
     from tkinter import messagebox, scrolledtext
 
-    # Paleta: grafite azulado + ciano/verde neon de destaque
-    BG = "#070708"        # fundo geral
-    SIDEBAR = "#0c0c0e"   # barra lateral
-    CARD = "#121215"      # cards
-    CARD_EDGE = "#3a151c"
-    FG = "#f5ecec"
-    MUTED = "#a89a9d"
-    ACCENT = "#ff2a3c"    # vermelho neon
-    ACCENT2 = "#ff6b4a"   # laranja-avermelhado (apoio)
-    OFF = "#33262a"
+    pal = theme_palette(theme_name)
+    BG, SIDEBAR, CARD, CARD_EDGE = pal["BG"], pal["SIDEBAR"], pal["CARD"], pal["CARD_EDGE"]
+    FG, MUTED = pal["FG"], pal["MUTED"]
+    ACCENT, ACCENT2, OFF = pal["ACCENT"], pal["ACCENT2"], pal["OFF"]
+    NAV_ACTIVE, NAV_HOVER = pal["NAV_ACTIVE"], pal["NAV_HOVER"]
+    OUTPUT_BG, OUTPUT_FG = pal["OUTPUT_BG"], pal["OUTPUT_FG"]
+    BTN_BG, BTN_ACTIVE, OK = pal["BTN_BG"], pal["BTN_ACTIVE"], pal["OK"]
+    INPUT_BG = pal["INPUT_BG"]
+    restart: dict[str, str | None] = {"theme": None}
+    lic_status = license_status()
 
     root = tk.Tk()
     root.title(f"{APP_NAME} {VERSION}")
@@ -1387,9 +1658,67 @@ def launch_gui() -> None:
              font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(anchor="w")
     tk.Label(header, text=f"v{VERSION}", font=("Segoe UI", 10, "bold"),
              fg=ACCENT2, bg=CARD, padx=10, pady=4).pack(side="right")
+    tk.Label(header, text="🔑 " + license_label(lic_status),
+             font=("Segoe UI", 9, "bold"), fg=MUTED, bg=BG).pack(
+                 side="right", padx=10)
+
+    def toggle_theme() -> None:
+        new_theme = "white" if theme_name == "dark" else "dark"
+        save_theme(new_theme)
+        restart["theme"] = new_theme
+        root.destroy()
+
+    tk.Button(header,
+              text="☀ White" if theme_name == "dark" else "🌙 Dark",
+              command=toggle_theme, bg=BTN_BG, fg=FG,
+              activebackground=BTN_ACTIVE, activeforeground=FG,
+              relief="flat", padx=12, pady=5, cursor="hand2",
+              font=("Segoe UI", 9, "bold")).pack(side="right", padx=4)
     status = tk.Label(root, text="Pronto.", font=("Segoe UI", 9),
                       fg=MUTED, bg=BG)
     status.pack(side="bottom", anchor="w", padx=18, pady=(2, 10))
+
+    if not lic_status.get("ativa"):
+        box = tk.Frame(root, bg=BG)
+        box.pack(expand=True, padx=30, pady=30)
+        tk.Label(box, text="🔑 Ativação do GS Boost",
+                 font=("Segoe UI", 16, "bold"), fg=FG, bg=BG).pack(
+                     anchor="w", pady=(0, 6))
+        hint = ("Sua key expirou. Ative uma key nova para continuar."
+                if lic_status.get("motivo") == "expirada" else
+                "Cole a sua key de ativação para liberar o app. "
+                "Ela fica registrada neste PC e não será pedida de novo "
+                "enquanto estiver válida.")
+        tk.Label(box, text=hint, font=("Segoe UI", 10), fg=MUTED, bg=BG,
+                 wraplength=520, justify="left").pack(anchor="w", pady=(0, 14))
+        key_entry = tk.Entry(box, width=46, bg=INPUT_BG, fg=FG,
+                             insertbackground=ACCENT, relief="flat",
+                             font=("Consolas", 12))
+        key_entry.pack(anchor="w", ipady=8)
+        key_entry.focus_set()
+        act_status = tk.Label(box, text="", font=("Segoe UI", 9),
+                              fg=ACCENT, bg=BG, wraplength=520,
+                              justify="left")
+        act_status.pack(anchor="w", pady=8)
+
+        def do_activate() -> None:
+            try:
+                activate_key(key_entry.get().strip())
+            except ValueError as exc:
+                act_status.config(text=str(exc))
+                return
+            restart["theme"] = theme_name  # reabre já ativado
+            root.destroy()
+
+        tk.Button(box, text="Ativar", command=do_activate, bg=ACCENT,
+                  fg="#ffffff", activebackground=ACCENT2,
+                  activeforeground="#ffffff", relief="flat", padx=22,
+                  pady=8, cursor="hand2",
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=4)
+        key_entry.bind("<Return>", lambda _e: do_activate())
+        status.pack_forget()
+        root.mainloop()
+        return restart["theme"]
 
     body = tk.Frame(root, bg=BG)
     body.pack(fill="both", expand=True, padx=12, pady=6)
@@ -1403,6 +1732,10 @@ def launch_gui() -> None:
 
     content = tk.Frame(body, bg=BG)
     content.pack(side="left", fill="both", expand=True)
+
+    def refresh_admin_log() -> None:
+        if "admin" in outputs:
+            show("admin", read_admin_log())
 
     def show(key: str, text: str) -> None:
         out = outputs.get(key)
@@ -1448,7 +1781,7 @@ def launch_gui() -> None:
     def draw_nav(canvas: tk.Canvas, name: str, active: bool, hover: bool) -> None:
         canvas.delete("all")
         w, h = 172, 40
-        fill = "#2e1016" if active else ("#1c0d11" if hover else SIDEBAR)
+        fill = NAV_ACTIVE if active else (NAV_HOVER if hover else SIDEBAR)
         r = 10
         canvas.create_polygon(r, 1, w - r, 1, w - 1, r, w - 1, h - r,
                               w - r, h - 1, r, h - 1, 1, h - r, 1, r,
@@ -1524,16 +1857,16 @@ def launch_gui() -> None:
 
     def add_output(frame: tk.Frame, key: str, height: int = 9) -> None:
         out = scrolledtext.ScrolledText(
-            frame, height=height, bg="#0a0708", fg="#f0d7da",
+            frame, height=height, bg=OUTPUT_BG, fg=OUTPUT_FG,
             font=("Consolas", 9), relief="flat", insertbackground=ACCENT)
         out.pack(fill="both", expand=True, padx=4, pady=6)
         outputs[key] = out
 
     def btn(parent: tk.Frame, text: str, command, primary: bool = False) -> None:
         tk.Button(parent, text=text, command=command,
-                  bg=ACCENT if primary else "#241116",
+                  bg=ACCENT if primary else BTN_BG,
                   fg="#ffffff" if primary else FG,
-                  activebackground=ACCENT2 if primary else "#3a1820",
+                  activebackground=ACCENT2 if primary else BTN_ACTIVE,
                   activeforeground="#ffffff",
                   relief="flat", padx=14, pady=7, cursor="hand2",
                   font=("Segoe UI", 9, "bold")).pack(side="left", padx=4)
@@ -1745,7 +2078,7 @@ def launch_gui() -> None:
             f"CS2 encontrado: {'sim' if info.get('cs2_encontrado') else 'não'}"))
         for child in checklist_box.winfo_children():
             child.destroy()
-        symbols = {"ok": ("✓", "#2ee66b"), "off": ("✗", ACCENT),
+        symbols = {"ok": ("✓", OK), "off": ("✗", ACCENT),
                    "unknown": ("?", MUTED)}
         for item in items:
             symbol, color = symbols[item["status"]]
@@ -1851,7 +2184,7 @@ def launch_gui() -> None:
     target_box.pack(anchor="w", padx=2, pady=4)
     tk.Label(target_box, text="Alvo do ping/MTU:", font=("Segoe UI", 9, "bold"),
              fg=FG, bg=BG).pack(side="left", padx=4)
-    target_entry = tk.Entry(target_box, width=22, bg=CARD, fg=FG,
+    target_entry = tk.Entry(target_box, width=22, bg=INPUT_BG, fg=FG,
                             insertbackground=ACCENT, relief="flat",
                             font=("Segoe UI", 10))
     target_entry.insert(0, "1.1.1.1")
@@ -1954,131 +2287,76 @@ def launch_gui() -> None:
                                ensure_ascii=False))), primary=True)
     add_output(frame, "lag", height=20)
 
-    # ---- Administrador (com login local) ----
-    frame = make_page("Administrador")
-    tk.Label(frame, text="Administrador", font=("Segoe UI", 15, "bold"),
-             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+    # ---- Administrador (só com key admin; clientes nem veem a página) ----
+    if lic_status.get("tipo") == "admin":
+        frame = make_page("Administrador")
+        tk.Label(frame, text="Administrador", font=("Segoe UI", 15, "bold"),
+                 fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+        tk.Label(frame, text="Log de comandos executados, ponto de "
+                             "restauração, reversão completa, atualizações "
+                             "e geração de keys.",
+                 font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
+                 justify="left").pack(anchor="w", padx=6, pady=(0, 6))
+        bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
+        btn(bar, "Atualizar log", refresh_admin_log)
+        btn(bar, "Criar ponto de restauração", lambda: (
+            log_event("RESTORE_POINT", "Checkpoint-Computer"),
+            show("admin", create_restore_point() + "\n\n" + read_admin_log())))
+        btn(bar, "Reverter tudo (backup)", lambda: (
+            messagebox.askyesno(APP_NAME, "Reverter todas as alterações usando o backup?")
+            and (show("admin", "\n".join(restore_all()) + "\n\n" + read_admin_log()),
+                 refresh_toggles())))
+        btn(bar, "Verificar atualização",
+            lambda: show("admin", _safe_update_check()))
+        btn(bar, "Baixar e instalar atualização", lambda: (
+            messagebox.askyesno(APP_NAME, "Baixar a nova versão, conferir o "
+                                          "SHA256 e atualizar?")
+            and show("admin", _safe_update_install())), primary=True)
 
-    lock_frame = tk.Frame(frame, bg=BG)
-    admin_frame = tk.Frame(frame, bg=BG)
+        # gerador de keys
+        tk.Label(frame, text="🔑 Gerar key de cliente",
+                 font=("Segoe UI", 12, "bold"), fg=FG, bg=BG).pack(
+                     anchor="w", padx=6, pady=(12, 2))
+        key_out = tk.Entry(frame, width=52, bg=INPUT_BG, fg=FG,
+                           insertbackground=ACCENT, relief="flat",
+                           font=("Consolas", 11))
+        key_out.pack(anchor="w", padx=6, ipady=6)
+        key_bar = tk.Frame(frame, bg=BG)
+        key_bar.pack(anchor="w", padx=2, pady=6)
 
-    def refresh_admin_log() -> None:
-        if "admin" in outputs:
-            show("admin", read_admin_log())
+        def show_history() -> None:
+            lines = ["Histórico de keys geradas (sem a key em si):"]
+            for item in reversed(generated_keys_history()[-30:]):
+                validade = ("permanente" if item.get("permanente")
+                            else f"{item.get('dias')} dia(s)")
+                lines.append(f"- id={item.get('id')} tipo={item.get('tipo')} "
+                             f"validade={validade}")
+            if len(lines) == 1:
+                lines.append("(nenhuma ainda)")
+            show("admin", "\n".join(lines))
 
-    # conteúdo desbloqueado
-    tk.Label(admin_frame, text="Log de comandos executados, ponto de "
-                               "restauração, reversão completa e atualizações.",
-             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
-             justify="left").pack(anchor="w", padx=6, pady=(0, 6))
-    bar = tk.Frame(admin_frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
-    btn(bar, "Atualizar log", refresh_admin_log)
-    btn(bar, "Criar ponto de restauração", lambda: (
-        log_event("RESTORE_POINT", "Checkpoint-Computer"),
-        show("admin", create_restore_point() + "\n\n" + read_admin_log())))
-    btn(bar, "Reverter tudo (backup)", lambda: (
-        messagebox.askyesno(APP_NAME, "Reverter todas as alterações usando o backup?")
-        and (show("admin", "\n".join(restore_all()) + "\n\n" + read_admin_log()),
-             refresh_toggles())))
-    btn(bar, "Verificar atualização",
-        lambda: show("admin", _safe_update_check()))
-    btn(bar, "Baixar e instalar atualização", lambda: (
-        messagebox.askyesno(APP_NAME, "Baixar a nova versão, conferir o "
-                                      "SHA256 e atualizar?")
-        and show("admin", _safe_update_install())), primary=True)
-    add_output(admin_frame, "admin", height=15)
+        def do_generate(tipo: str, dias: int) -> None:
+            if tipo == "admin" and not messagebox.askyesno(
+                    APP_NAME, "Gerar uma key ADMIN permanente? Quem tiver "
+                              "essa key vê o painel de Administrador."):
+                return
+            key = generate_and_record_key(tipo=tipo, dias=dias)
+            key_out.delete(0, "end")
+            key_out.insert(0, key)
+            show_history()
 
-    change_box = tk.Frame(admin_frame, bg=BG)
-    change_box.pack(anchor="w", padx=2, pady=4)
-    tk.Label(change_box, text="Trocar senha:", font=("Segoe UI", 9, "bold"),
-             fg=FG, bg=BG).pack(side="left", padx=4)
-    new_pw = tk.Entry(change_box, show="•", width=22, bg=CARD, fg=FG,
-                      insertbackground=ACCENT, relief="flat")
-    new_pw.pack(side="left", padx=4)
-
-    def do_change_password() -> None:
-        try:
-            set_admin_password(new_pw.get())
-        except ValueError as exc:
-            messagebox.showerror(APP_NAME, str(exc))
-            return
-        new_pw.delete(0, "end")
-        log_event("ADMIN_SENHA_TROCADA", "")
-        messagebox.showinfo(APP_NAME, "Senha do Administrador atualizada.")
-
-    btn(change_box, "Salvar nova senha", do_change_password)
-    btn(change_box, "🔒 Bloquear", lambda: show_lock())
-
-    # tela de login / criação de senha
-    lock_title = tk.Label(lock_frame, text="", font=("Segoe UI", 13, "bold"),
-                          fg=FG, bg=BG)
-    lock_title.pack(anchor="w", padx=10, pady=(18, 4))
-    lock_hint = tk.Label(lock_frame, text="", font=("Segoe UI", 9),
-                         fg=MUTED, bg=BG, wraplength=640, justify="left")
-    lock_hint.pack(anchor="w", padx=10, pady=(0, 10))
-    pw_entry = tk.Entry(lock_frame, show="•", width=30, bg=CARD, fg=FG,
-                        insertbackground=ACCENT, relief="flat",
-                        font=("Segoe UI", 11))
-    pw_entry.pack(anchor="w", padx=10, pady=4, ipady=6)
-    pw_confirm = tk.Entry(lock_frame, show="•", width=30, bg=CARD, fg=FG,
-                          insertbackground=ACCENT, relief="flat",
-                          font=("Segoe UI", 11))
-
-    def unlock() -> None:
-        lock_frame.pack_forget()
-        admin_frame.pack(fill="both", expand=True)
+        for dias in KEY_DURATIONS:
+            btn(key_bar, f"{dias} dia" + ("s" if dias > 1 else ""),
+                lambda d=dias: do_generate("cliente", d))
+        btn(key_bar, "Key admin", lambda: do_generate("admin", 0))
+        btn(key_bar, "Copiar key", lambda: (
+            root.clipboard_clear(), root.clipboard_append(key_out.get()),
+            status.config(text="Key copiada.")))
+        btn(key_bar, "Histórico", show_history)
+        add_output(frame, "admin", height=13)
         refresh_admin_log()
-        status.config(text="Administrador desbloqueado nesta sessão.")
 
-    def show_lock() -> None:
-        admin_frame.pack_forget()
-        lock_frame.pack(fill="both", expand=True)
-        pw_entry.delete(0, "end")
-        pw_confirm.delete(0, "end")
-        if has_admin_password():
-            lock_title.config(text="🔒 Área do Administrador")
-            lock_hint.config(text="Digite a senha para desbloquear nesta sessão. "
-                                  "É uma trava local de conveniência (hash com "
-                                  "salt no seu PC), não segurança forte.")
-            pw_confirm.pack_forget()
-        else:
-            lock_title.config(text="Criar senha do Administrador")
-            lock_hint.config(text="Primeiro acesso: defina uma senha (mín. 6 "
-                                  "caracteres) e confirme. Guardamos apenas o "
-                                  "hash com salt — nunca a senha em texto puro.")
-            pw_confirm.pack(anchor="w", padx=10, pady=4, ipady=6)
-        pw_entry.focus_set()
-
-    def submit_login() -> None:
-        if has_admin_password():
-            if check_admin_password(pw_entry.get()):
-                log_event("ADMIN_LOGIN", "ok")
-                unlock()
-            else:
-                log_event("ADMIN_LOGIN", "senha incorreta")
-                messagebox.showerror(APP_NAME, "Senha incorreta.")
-                pw_entry.delete(0, "end")
-        else:
-            if pw_entry.get() != pw_confirm.get():
-                messagebox.showerror(APP_NAME, "As senhas não conferem.")
-                return
-            try:
-                set_admin_password(pw_entry.get())
-            except ValueError as exc:
-                messagebox.showerror(APP_NAME, str(exc))
-                return
-            log_event("ADMIN_SENHA_CRIADA", "")
-            unlock()
-
-    login_bar = tk.Frame(lock_frame, bg=BG)
-    login_bar.pack(anchor="w", padx=6, pady=10)
-    btn(login_bar, "Desbloquear", submit_login, primary=True)
-    pw_entry.bind("<Return>", lambda _e: submit_login())
-    pw_confirm.bind("<Return>", lambda _e: submit_login())
-    show_lock()
-
-    for name in ("Visão geral", "Windows", "Registro", "Mouse", "CS2",
-                 "Rede", "Input Lag", "Administrador"):
+    for name in visible_pages(lic_status):
         add_nav(name)
     tk.Label(sidebar, text="Sem tocar no processo\ndo CS2 · sem desativar\nantivírus",
              font=("Segoe UI", 8), fg=MUTED, bg=SIDEBAR,
@@ -2086,8 +2364,10 @@ def launch_gui() -> None:
 
     select_page("Visão geral")
     root.after(300, refresh_home)
-    log_event("APP_ABERTO", f"versao={VERSION}")
+    log_event("APP_ABERTO",
+              f"versao={VERSION} licenca={license_label(lic_status)}")
     root.mainloop()
+    return restart["theme"]
 
 
 def main() -> int:
@@ -2115,10 +2395,64 @@ def main() -> int:
                         help="mede o MTU do caminho (diagnóstico, não altera nada)")
     parser.add_argument("--checklist", action="store_true",
                         help="infos do PC + checklist de otimização (✓/✗/?)")
+    parser.add_argument("--ativar", metavar="KEY",
+                        help="ativa o app neste PC com a key informada")
+    parser.add_argument("--licenca", action="store_true",
+                        help="mostra o status da licença ativada")
+    parser.add_argument("--gerar-segredo", action="store_true",
+                        help="cria ~/.gsboost-secret (segredo de assinatura)")
+    parser.add_argument("--gerar-key-admin", action="store_true",
+                        help="gera a key admin permanente (exige segredo "
+                             "em GSBOOST_SECRET ou ~/.gsboost-secret)")
+    parser.add_argument("--gerar-key", type=int, metavar="DIAS",
+                        choices=list(KEY_DURATIONS),
+                        help="gera key de cliente (1, 7, 30 ou 365 dias)")
     args = parser.parse_args()
 
     if args.version:
         print(f"{APP_NAME} {VERSION}")
+    elif args.ativar:
+        try:
+            status = activate_key(args.ativar.strip())
+        except ValueError as exc:
+            print(f"Erro: {exc}")
+            return 1
+        print(f"Ativado: {license_label(status)}")
+    elif args.licenca:
+        status = license_status()
+        print(json.dumps({**status, "rotulo": license_label(status)},
+                         indent=2, ensure_ascii=False))
+    elif args.gerar_segredo:
+        path = secret_file_path()
+        if path.exists() and path.read_text(encoding="utf-8").strip():
+            print(f"Segredo já existe em {path} (não vou sobrescrever).")
+        else:
+            value = secrets.token_hex(32)
+            path.write_text(value + "\n", encoding="utf-8")
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+            print(f"Segredo criado em {path}:\n{value}\n"
+                  "Guarde bem: cadastre o MESMO valor como secret "
+                  "GSBOOST_SIGNING_SECRET no GitHub (Settings → Secrets "
+                  "and variables → Actions) e nunca commite esse valor.")
+    elif args.gerar_key_admin or args.gerar_key:
+        configured = configured_secret()
+        if not configured:
+            print("Erro: nenhum segredo configurado. Rode --gerar-segredo "
+                  "primeiro (ou defina GSBOOST_SECRET). Sem isso a key "
+                  "seria gerada com o segredo de desenvolvimento e não "
+                  "valeria no .exe publicado.")
+            return 1
+        secret, origin = configured
+        if args.gerar_key_admin:
+            print(generate_and_record_key(tipo="admin", secret=secret))
+        else:
+            print(generate_and_record_key(tipo="cliente",
+                                          dias=args.gerar_key,
+                                          secret=secret))
+        print(f"(segredo lido de: {origin})", file=sys.stderr)
     elif args.check_update:
         print(_safe_update_check())
     elif args.update:

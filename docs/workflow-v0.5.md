@@ -10,6 +10,23 @@ GitHub. Ela faz três coisas:
 3. **Atualiza o manifesto** (`update.json`) e a release para apontarem
    para o nome novo do asset — sem isso o atualizador procuraria o
    `GabrielBoost.exe` antigo e não acharia.
+4. **Injeta o segredo de assinatura das keys** no `.exe` a partir do
+   secret `GSBOOST_SIGNING_SECRET` do GitHub (o valor nunca aparece no
+   repositório nem nos logs).
+
+## Antes de tudo: criar o secret de assinatura das keys
+
+1. No seu PC, gere o segredo: `GSBoost.exe --gerar-segredo` (ou
+   `python gabriel_boost.py --gerar-segredo`). Ele cria
+   `~/.gsboost-secret` e mostra o valor — guarde no seu cofre.
+2. No GitHub: repositório → **Settings → Secrets and variables →
+   Actions → New repository secret**, nome `GSBOOST_SIGNING_SECRET`,
+   valor = o mesmo segredo do passo 1.
+3. Gere a sua key admin: `GSBoost.exe --gerar-key-admin`.
+
+Sem o secret cadastrado, a fábrica falha de propósito no passo
+"Injetar segredo de assinatura" (melhor falhar do que publicar um
+`.exe` que aceita keys do segredo de desenvolvimento).
 
 ## Passo a passo (recomendado: substituir o arquivo inteiro)
 
@@ -54,10 +71,20 @@ jobs:
           python -m pytest tests -q
       - name: Gerar ícone do app
         run: python assets/make_icon.py
+      - name: Injetar segredo de assinatura das keys
+        shell: pwsh
+        env:
+          GSBOOST_SIGNING_SECRET: ${{ secrets.GSBOOST_SIGNING_SECRET }}
+        run: |
+          if (-not $env:GSBOOST_SIGNING_SECRET) {
+            throw "Secret GSBOOST_SIGNING_SECRET não cadastrado (Settings > Secrets and variables > Actions)."
+          }
+          $escaped = $env:GSBOOST_SIGNING_SECRET.Replace('\', '\\').Replace('"', '\"')
+          "SECRET = `"$escaped`"" | Out-File -Encoding utf8 _gsboost_secret.py
       - name: Compilar .exe (PyInstaller)
         run: |
           pip install pyinstaller
-          pyinstaller --onefile --windowed --name GSBoost --icon assets/gsboost.ico --version-file version_info.txt gabriel_boost.py
+          pyinstaller --onefile --windowed --name GSBoost --icon assets/gsboost.ico --version-file version_info.txt --hidden-import _gsboost_secret gabriel_boost.py
       - name: Gerar manifesto de atualização (update.json)
         shell: pwsh
         run: |
