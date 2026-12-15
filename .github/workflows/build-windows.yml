@@ -49,4 +49,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" dist/GabrielBoost.exe update.json --title "GabrielBoost ${{ github.ref_name }}" --generate-notes
+                    $ErrorActionPreference = "Continue"
+          gh release view "${{ github.ref_name }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "${{ github.ref_name }}" dist/GabrielBoost.exe update.json --clobber
+          } else {
+            gh release create "${{ github.ref_name }}" dist/GabrielBoost.exe update.json --title "GabrielBoost ${{ github.ref_name }}" --generate-notes
+          }
