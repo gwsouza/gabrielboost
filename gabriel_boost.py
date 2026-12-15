@@ -1585,6 +1585,70 @@ def save_theme(theme: str) -> str:
 def theme_palette(theme: str) -> dict:
     return THEMES[theme if theme in THEMES else "dark"]
 
+# --- UX de abertura: janela compacta, loading e switch de tema ---
+
+ACTIVATION_WINDOW_SIZE = (420, 520)
+SPLASH_WINDOW_SIZE = (420, 320)
+ACTIVATION_LOADING_STEPS = ("Validando key...", "Ativando...",
+                            "Carregando GS Boost...")
+SPLASH_LOADING_STEPS = ("Lendo licença...", "Carregando preferências...",
+                        "Preparando interface...")
+
+
+def theme_switch_position(theme: str) -> float:
+    """Posição da bolinha do switch: 0.0 = esquerda (dark/lua),
+    1.0 = direita (white/sol)."""
+    return 1.0 if theme == "white" else 0.0
+
+
+def theme_from_switch_position(position: float) -> str:
+    return "white" if position >= 0.5 else "dark"
+
+
+def centered_geometry(width: int, height: int, screen_w: int,
+                      screen_h: int) -> str:
+    """Geometria Tk 'LxA+X+Y' centralizada na tela."""
+    x = max(0, (screen_w - width) // 2)
+    y = max(0, (screen_h - height) // 2)
+    return f"{width}x{height}+{x}+{y}"
+
+
+class LoadingSequence:
+    """Estados do carregamento (ativação/splash), testável sem GUI."""
+
+    def __init__(self, steps: tuple[str, ...] = ACTIVATION_LOADING_STEPS):
+        self.steps = tuple(steps) or ("Carregando...",)
+        self.index = 0
+        self.running = False
+        self.failed = False
+
+    @property
+    def text(self) -> str:
+        return self.steps[min(self.index, len(self.steps) - 1)]
+
+    @property
+    def done(self) -> bool:
+        return self.index >= len(self.steps)
+
+    def start(self) -> str:
+        self.index, self.running, self.failed = 0, True, False
+        return self.text
+
+    def advance(self) -> str:
+        if self.running and not self.done:
+            self.index += 1
+        if self.done:
+            self.running = False
+        return self.text
+
+    def fail(self) -> None:
+        self.running, self.failed = False, True
+
+    def finish(self) -> None:
+        self.index = len(self.steps)
+        self.running = False
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -1608,12 +1672,356 @@ def _safe_update_install() -> str:
         return f"Falha na atualização: {exc}"
 
 
+def _theme_switch(parent, theme_name: str, pal: dict, on_toggle,
+                  bg: str | None = None):
+    """Chave deslizante de tema: esquerda 🌙 dark, direita ☀ white.
+
+    A bolinha desliza animada ao clicar; ícones desenhados no Canvas
+    (lua/sol) legíveis nos dois temas.
+    """
+    import tkinter as tk
+
+    bg = bg or pal["BG"]
+    canvas = tk.Canvas(parent, width=68, height=32, bg=bg,
+                       highlightthickness=0, cursor="hand2")
+    pos = {"value": theme_switch_position(theme_name), "busy": False}
+    label = ("Tema atual: white (claro). Clique para dark."
+             if theme_name == "white" else
+             "Tema atual: dark (escuro). Clique para white.")
+
+    def draw() -> None:
+        canvas.delete("all")
+        # trilho arredondado
+        canvas.create_polygon(16, 5, 52, 5, 63, 16, 52, 27, 16, 27, 5, 16,
+                              smooth=True, fill=pal["OFF"],
+                              outline=pal["CARD_EDGE"])
+        # lua (esquerda): círculo recortado por outro na cor do trilho
+        canvas.create_oval(10, 9, 24, 23, fill="#ffd166", outline="")
+        canvas.create_oval(15, 7, 27, 21, fill=pal["OFF"], outline="")
+        # sol (direita): círculo + raios
+        cx, cy = 51, 16
+        for dx, dy in ((0, -9), (0, 9), (-9, 0), (9, 0),
+                       (-6, -6), (6, -6), (-6, 6), (6, 6)):
+            canvas.create_line(cx + dx * 0.75, cy + dy * 0.75,
+                               cx + dx, cy + dy, fill="#ffb703", width=2)
+        canvas.create_oval(cx - 5, cy - 5, cx + 5, cy + 5,
+                           fill="#ffb703", outline="")
+        # bolinha
+        x = 16 + pos["value"] * 36
+        canvas.create_oval(x - 11, 5, x + 11, 27, fill=pal["ACCENT"],
+                           outline=pal["ACCENT2"], width=2)
+        if pos["value"] < 0.5:  # lua sobre a bolinha (dark)
+            canvas.create_oval(x - 6, 10, x + 6, 22, fill="#ffffff",
+                               outline="")
+            canvas.create_oval(x - 1, 8, x + 9, 20, fill=pal["ACCENT"],
+                               outline="")
+        else:  # sol sobre a bolinha (white)
+            for dx, dy in ((0, -8), (0, 8), (-8, 0), (8, 0),
+                           (-6, -6), (6, -6), (-6, 6), (6, 6)):
+                canvas.create_line(x + dx * 0.7, 16 + dy * 0.7,
+                                   x + dx, 16 + dy, fill="#ffffff", width=2)
+            canvas.create_oval(x - 4, 12, x + 4, 20, fill="#ffffff",
+                               outline="")
+
+    def animate() -> None:
+        target = 1.0 - theme_switch_position(theme_name)
+        step = 0.12 if target > pos["value"] else -0.12
+        pos["value"] = min(1.0, max(0.0, pos["value"] + step))
+        draw()
+        if abs(pos["value"] - target) > 0.01:
+            canvas.after(16, animate)
+        else:
+            pos["value"] = target
+            draw()
+            canvas.after(60, on_toggle)
+
+    def click(_event=None) -> None:
+        if not pos["busy"]:
+            pos["busy"] = True
+            animate()
+
+    canvas.bind("<Button-1>", click)
+    canvas.bind("<Enter>", lambda _e: canvas.configure(
+        highlightthickness=1, highlightbackground=pal["ACCENT"]))
+    canvas.bind("<Leave>", lambda _e: canvas.configure(highlightthickness=0))
+    # rótulo acessível discreto (lido por leitores de tela via título da
+    # janela não; fica como texto mínimo ao lado, sem poluir o visual)
+    canvas.tooltip_text = label  # type: ignore[attr-defined]
+    draw()
+    return canvas
+
+
+class _LoadingIndicator:
+    """Spinner neon + barra indeterminada + texto de etapa."""
+
+    def __init__(self, parent, pal: dict, bg: str):
+        import tkinter as tk
+
+        self.pal, self.bg = pal, bg
+        self.frame = tk.Frame(parent, bg=bg)
+        self.canvas = tk.Canvas(self.frame, width=44, height=44, bg=bg,
+                                highlightthickness=0)
+        self.canvas.pack()
+        self.bar = tk.Canvas(self.frame, width=260, height=8, bg=bg,
+                             highlightthickness=0)
+        self.bar.pack(pady=(8, 6))
+        self.label = tk.Label(self.frame, text="", font=("Segoe UI", 10),
+                              fg=pal["MUTED"], bg=bg)
+        self.label.pack()
+        self.angle = 0
+        self.offset = 0
+        self.running = False
+
+    def pack(self, **kw) -> None:
+        self.frame.pack(**kw)
+
+    def pack_forget(self) -> None:
+        self.frame.pack_forget()
+
+    def set_text(self, text: str) -> None:
+        self.label.config(text=text)
+
+    def start(self, text: str = "") -> None:
+        self.set_text(text)
+        if not self.running:
+            self.running = True
+            self._tick()
+
+    def stop(self) -> None:
+        self.running = False
+
+    def _tick(self) -> None:
+        if not self.running:
+            return
+        pal = self.pal
+        self.canvas.delete("all")
+        self.canvas.create_arc(5, 5, 39, 39, start=self.angle, extent=270,
+                               style="arc", outline=pal["OFF"], width=5)
+        self.canvas.create_arc(5, 5, 39, 39, start=self.angle, extent=110,
+                               style="arc", outline=pal["ACCENT"], width=5)
+        self.angle = (self.angle - 14) % 360
+        self.bar.delete("all")
+        self.bar.create_polygon(4, 1, 256, 1, 259, 4, 256, 7, 4, 7, 1, 4,
+                                smooth=True, fill=pal["OFF"], outline="")
+        x = -70 + (self.offset % 330)
+        self.bar.create_polygon(max(2, x), 1, min(258, x + 70), 1,
+                                min(259, x + 73), 4, min(258, x + 70), 7,
+                                max(2, x), 7, max(1, x - 3), 4,
+                                smooth=True, fill=pal["ACCENT"], outline="")
+        self.offset += 9
+        self.canvas.after(30, self._tick)
+
+
+def _compact_root(theme_name: str, title: str,
+                  size: tuple[int, int]):
+    """Janela compacta centralizada, não redimensionável (login Steam)."""
+    import tkinter as tk
+
+    pal = theme_palette(theme_name)
+    root = tk.Tk()
+    root.title(title)
+    root.resizable(False, False)
+    root.configure(bg=pal["BG"])
+    root.geometry(centered_geometry(size[0], size[1],
+                                    root.winfo_screenwidth(),
+                                    root.winfo_screenheight()))
+    return root, pal
+
+
+def _logo_block(parent, pal: dict, bg: str, subtitle: str) -> None:
+    import tkinter as tk
+
+    logo = tk.Canvas(parent, width=84, height=84, bg=bg,
+                     highlightthickness=0)
+    logo.pack(pady=(14, 2))
+    logo.create_polygon(14, 4, 70, 4, 80, 14, 80, 70, 70, 80, 14, 80,
+                        4, 70, 4, 14, smooth=True, fill="#0a0a0c",
+                        outline=pal["ACCENT"], width=2)
+    logo.create_text(42, 44, text="GS", font=("Segoe UI", 30, "bold"),
+                     fill=pal["ACCENT"])
+    tk.Label(parent, text=APP_NAME.upper(),
+             font=("Segoe UI", 17, "bold"), fg=pal["FG"], bg=bg).pack()
+    tk.Label(parent, text=subtitle, font=("Segoe UI", 9),
+             fg=pal["MUTED"], bg=bg).pack(pady=(2, 0))
+
+
+def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
+    """Janela compacta de ativação.
+
+    Retorna (resultado, tema): resultado em {"activated", "theme",
+    "closed"}.
+    """
+    import queue as queue_module
+    import tkinter as tk
+
+    root, pal = _compact_root(theme_name, f"{APP_NAME} — Ativação",
+                              ACTIVATION_WINDOW_SIZE)
+    BG, FG, MUTED = pal["BG"], pal["FG"], pal["MUTED"]
+    ACCENT, ACCENT2 = pal["ACCENT"], pal["ACCENT2"]
+    result = {"kind": "closed", "theme": theme_name}
+
+    top = tk.Frame(root, bg=BG)
+    top.pack(fill="x", padx=14, pady=(10, 0))
+
+    def switch_theme() -> None:
+        new_theme = "white" if theme_name == "dark" else "dark"
+        save_theme(new_theme)
+        result.update(kind="theme", theme=new_theme)
+        root.destroy()
+
+    _theme_switch(top, theme_name, pal, switch_theme).pack(side="right")
+    _logo_block(root, pal, BG, "Ativação por key")
+
+    expired = lic_status.get("motivo") == "expirada"
+    hint = ("Sua key expirou. Ative uma key nova para continuar."
+            if expired else
+            "Cole a sua key de ativação para liberar o app. Ela fica "
+            "registrada neste PC e não será pedida de novo enquanto "
+            "estiver válida.")
+    tk.Label(root, text=hint, font=("Segoe UI", 10), fg=MUTED, bg=BG,
+             wraplength=340, justify="center").pack(padx=30, pady=(10, 10))
+
+    key_entry = tk.Entry(root, width=34, bg=pal["INPUT_BG"], fg=FG,
+                         insertbackground=ACCENT, relief="flat",
+                         justify="center", font=("Consolas", 11),
+                         highlightthickness=1,
+                         highlightbackground=pal["CARD_EDGE"],
+                         highlightcolor=ACCENT,
+                         disabledbackground=pal["INPUT_BG"],
+                         disabledforeground=MUTED)
+    key_entry.pack(ipady=9, padx=34, fill="x")
+    key_entry.focus_set()
+
+    message = tk.Label(root, text="", font=("Segoe UI", 9), fg=ACCENT,
+                       bg=BG, wraplength=340, justify="center")
+    message.pack(padx=30, pady=(6, 0))
+
+    loading = _LoadingIndicator(root, pal, BG)
+    sequence = LoadingSequence()
+    results: queue_module.Queue = queue_module.Queue()
+    started = {"at": 0.0}
+
+    def set_controls(state: str) -> None:
+        key_entry.config(state=state)
+        activate_btn.config(state=state)
+
+    def poll() -> None:
+        # avança as etapas do texto enquanto a thread valida
+        elapsed = time.time() - started["at"]
+        while (not sequence.done
+               and elapsed > 0.45 * (sequence.index + 1)
+               and sequence.index < len(sequence.steps) - 1):
+            sequence.advance()
+            loading.set_text(sequence.text)
+        try:
+            ok, payload = results.get_nowait()
+        except queue_module.Empty:
+            root.after(50, poll)
+            return
+        if not ok:
+            sequence.fail()
+            loading.stop()
+            loading.pack_forget()
+            set_controls("normal")
+            message.config(text=str(payload))
+            key_entry.focus_set()
+            return
+        sequence.finish()
+        loading.set_text(ACTIVATION_LOADING_STEPS[-1])
+        root.after(450, finish)
+
+    def finish() -> None:
+        loading.stop()
+        result.update(kind="activated", theme=theme_name)
+        root.destroy()
+
+    def do_activate() -> None:
+        key = key_entry.get().strip()
+        if not key:
+            message.config(text="Cole a sua key para ativar.")
+            return
+        message.config(text="")
+        set_controls("disabled")
+        sequence.start()
+        loading.pack(pady=(6, 0))
+        loading.start(sequence.text)
+        started["at"] = time.time()
+
+        def worker() -> None:
+            try:
+                results.put((True, activate_key(key)))
+            except ValueError as exc:
+                results.put((False, exc))
+            except Exception as exc:  # nunca travar a janelinha
+                results.put((False, ValueError(
+                    f"Não consegui ativar agora: {exc}")))
+
+        threading.Thread(target=worker, daemon=True).start()
+        root.after(50, poll)
+
+    activate_btn = tk.Button(
+        root, text="Ativar", command=do_activate, bg=ACCENT, fg="#ffffff",
+        activebackground=ACCENT2, activeforeground="#ffffff",
+        disabledforeground="#ffd7db", relief="flat", padx=22, pady=9,
+        cursor="hand2", font=("Segoe UI", 11, "bold"))
+    activate_btn.pack(pady=(6, 2), padx=34, fill="x")
+    key_entry.bind("<Return>", lambda _e: do_activate())
+    tk.Label(root, text=f"v{VERSION} · a key fica registrada neste PC",
+             font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(
+                 side="bottom", pady=12)
+    root.mainloop()
+    return result["kind"], result["theme"]
+
+
+def _splash_window(theme_name: str) -> bool:
+    """Splash compacta ao abrir já ativado. False se o usuário fechar."""
+    import tkinter as tk
+
+    root, pal = _compact_root(theme_name, APP_NAME, SPLASH_WINDOW_SIZE)
+    BG = pal["BG"]
+    state = {"closed": False}
+    root.protocol("WM_DELETE_WINDOW",
+                  lambda: (state.update(closed=True), root.destroy()))
+    _logo_block(root, pal, BG, "Diagnóstico primeiro · tudo reversível")
+    loading = _LoadingIndicator(root, pal, BG)
+    loading.pack(pady=(18, 0))
+    sequence = LoadingSequence(SPLASH_LOADING_STEPS)
+    loading.start(sequence.start())
+
+    def step() -> None:
+        # lê licença/preferências de verdade entre as etapas (rápido e
+        # sem travar: são leituras locais pequenas)
+        license_status()
+        load_theme()
+        sequence.advance()
+        if sequence.done:
+            loading.stop()
+            root.destroy()
+            return
+        loading.set_text(sequence.text)
+        root.after(320, step)
+
+    root.after(320, step)
+    root.mainloop()
+    return not state["closed"]
+
+
 def launch_gui() -> None:
     theme = load_theme()
     while True:
+        status = license_status()
+        if not status.get("ativa"):
+            kind, theme = _activation_window(theme, status)
+            if kind == "closed":
+                return
+            if kind == "theme":
+                continue
+            # ativou: cai para a splash e abre a principal
+        if not _splash_window(theme):
+            return
         restart_theme = _launch_gui_once(theme)
         if not restart_theme:
-            break
+            return
         theme = restart_theme
 
 
@@ -1668,57 +2076,11 @@ def _launch_gui_once(theme_name: str) -> str | None:
         restart["theme"] = new_theme
         root.destroy()
 
-    tk.Button(header,
-              text="☀ White" if theme_name == "dark" else "🌙 Dark",
-              command=toggle_theme, bg=BTN_BG, fg=FG,
-              activebackground=BTN_ACTIVE, activeforeground=FG,
-              relief="flat", padx=12, pady=5, cursor="hand2",
-              font=("Segoe UI", 9, "bold")).pack(side="right", padx=4)
+    _theme_switch(header, theme_name, pal, toggle_theme).pack(
+        side="right", padx=4)
     status = tk.Label(root, text="Pronto.", font=("Segoe UI", 9),
                       fg=MUTED, bg=BG)
     status.pack(side="bottom", anchor="w", padx=18, pady=(2, 10))
-
-    if not lic_status.get("ativa"):
-        box = tk.Frame(root, bg=BG)
-        box.pack(expand=True, padx=30, pady=30)
-        tk.Label(box, text="🔑 Ativação do GS Boost",
-                 font=("Segoe UI", 16, "bold"), fg=FG, bg=BG).pack(
-                     anchor="w", pady=(0, 6))
-        hint = ("Sua key expirou. Ative uma key nova para continuar."
-                if lic_status.get("motivo") == "expirada" else
-                "Cole a sua key de ativação para liberar o app. "
-                "Ela fica registrada neste PC e não será pedida de novo "
-                "enquanto estiver válida.")
-        tk.Label(box, text=hint, font=("Segoe UI", 10), fg=MUTED, bg=BG,
-                 wraplength=520, justify="left").pack(anchor="w", pady=(0, 14))
-        key_entry = tk.Entry(box, width=46, bg=INPUT_BG, fg=FG,
-                             insertbackground=ACCENT, relief="flat",
-                             font=("Consolas", 12))
-        key_entry.pack(anchor="w", ipady=8)
-        key_entry.focus_set()
-        act_status = tk.Label(box, text="", font=("Segoe UI", 9),
-                              fg=ACCENT, bg=BG, wraplength=520,
-                              justify="left")
-        act_status.pack(anchor="w", pady=8)
-
-        def do_activate() -> None:
-            try:
-                activate_key(key_entry.get().strip())
-            except ValueError as exc:
-                act_status.config(text=str(exc))
-                return
-            restart["theme"] = theme_name  # reabre já ativado
-            root.destroy()
-
-        tk.Button(box, text="Ativar", command=do_activate, bg=ACCENT,
-                  fg="#ffffff", activebackground=ACCENT2,
-                  activeforeground="#ffffff", relief="flat", padx=22,
-                  pady=8, cursor="hand2",
-                  font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=4)
-        key_entry.bind("<Return>", lambda _e: do_activate())
-        status.pack_forget()
-        root.mainloop()
-        return restart["theme"]
 
     body = tk.Frame(root, bg=BG)
     body.pack(fill="both", expand=True, padx=12, pady=6)

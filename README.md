@@ -189,20 +189,28 @@ git push origin main --tags
   originais e registro no log do Administrador. Simulação e "Reverter
   tudo" continuam acessíveis em cada página.
 - **Ativação por key (sem login/senha)**: ao abrir sem ativação válida,
-  o app pede uma **key** no formato
+  o app abre uma **janelinha compacta de ativação** (420×520, centralizada,
+  estilo tela de login) pedindo uma **key** no formato
   `GSB-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX` (payload assinado com
   HMAC-SHA256: tipo cliente/admin, duração, emissão e id). Key válida
   fica registrada neste PC (`licenca.json`, só o hash da key) e não é
   pedida de novo enquanto estiver válida; expirada, o app pede uma nova.
   A validade conta a partir da **ativação**. O cabeçalho mostra o status
   (ex.: "Cliente · 23 dias restantes" ou "Admin · permanente").
+  Ao clicar em Ativar, a janelinha mostra **carregamento animado**
+  (spinner + barra, "Validando key..." → "Ativando..." → "Carregando
+  GS Boost...") com campo/botão desabilitados; erro para o loading e
+  mostra a mensagem sem fechar. Já ativado, a abertura mostra uma
+  **splash compacta** com logo e barra enquanto lê licença/preferências.
   CLI: `--ativar KEY` e `--licenca`.
 - **Painel de Administrador só com key admin** (permanente): para
   clientes a página nem aparece na sidebar. No painel, gerador de keys
   de **1, 7, 30 e 365 dias** (e key admin, com confirmação), botão
   copiar e histórico local das keys geradas (id/tipo/validade — a key
   em si não fica guardada).
-- **Tema dark/white**: seletor na barra superior, preferência salva em
+- **Tema dark/white**: chave deslizante na barra superior (bolinha à
+  esquerda com meia-lua = dark, à direita com sol = white, desliza
+  animada ao clicar), preferência salva em
   `preferencias.json` e aplicada na hora (padrão dark, vermelho neon
   como destaque nos dois temas).
 - **Sem janela de console/PowerShell**: todos os comandos internos

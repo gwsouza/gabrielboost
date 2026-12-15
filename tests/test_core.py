@@ -404,3 +404,43 @@ def test_build_checklist_sem_dados_eh_unknown():
     items = build_checklist({}, None, {})
     assert all(i["status"] == "unknown" for i in items)
     assert checklist_summary(items)["total"] == 0
+
+
+# --- UX de abertura: janela compacta, loading, switch de tema ---
+
+def test_janelas_compactas_e_centralizadas():
+    import gabriel_boost as gb
+    assert gb.ACTIVATION_WINDOW_SIZE == (420, 520)
+    assert gb.SPLASH_WINDOW_SIZE[0] == 420
+    assert gb.centered_geometry(420, 520, 1920, 1080) == "420x520+750+280"
+    # tela menor que a janela: nunca posição negativa
+    assert gb.centered_geometry(420, 520, 320, 480) == "420x520+0+0"
+
+
+def test_loading_sequence_ativacao():
+    import gabriel_boost as gb
+    seq = gb.LoadingSequence()
+    assert seq.start() == "Validando key..."
+    assert seq.running and not seq.done
+    assert seq.advance() == "Ativando..."
+    assert seq.advance() == "Carregando GS Boost..."
+    seq.advance()
+    assert seq.done and not seq.running
+    # erro para o loading sem concluir (janela continua aberta)
+    seq2 = gb.LoadingSequence()
+    seq2.start()
+    seq2.fail()
+    assert seq2.failed and not seq2.running and not seq2.done
+    # splash tem etapas próprias
+    splash = gb.LoadingSequence(gb.SPLASH_LOADING_STEPS)
+    assert "licença" in splash.start()
+
+
+def test_theme_switch_posicao_por_tema():
+    import gabriel_boost as gb
+    assert gb.theme_switch_position("dark") == 0.0    # esquerda: lua
+    assert gb.theme_switch_position("white") == 1.0   # direita: sol
+    assert gb.theme_switch_position("roxo") == 0.0    # inválido -> dark
+    assert gb.theme_from_switch_position(0.0) == "dark"
+    assert gb.theme_from_switch_position(1.0) == "white"
+    assert gb.theme_from_switch_position(0.49) == "dark"
