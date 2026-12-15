@@ -312,9 +312,20 @@ uma vez. Daí em diante, atualizações seguem automáticas.
     ficou focada em monitor, mouse e Reflex (sem ping/rede).
   - Resultados registrados no log do Administrador.
   - CLI: `--rede` (diagnóstico + ping) e `--mtu`.
-- **Página inicial (Visão geral) só com informações do PC + checklist**:
-  CPU, GPU/driver, RAM total e velocidade real, placa-mãe, Windows,
-  monitor (resolução/Hz) e conexão — tudo somente
+- **Página inicial (Visão geral) como dashboard de hardware + checklist**:
+  no topo, cards de **uso ao vivo** (CPU %, GPU %, memória %,
+  armazenamento %, com barra e atualização a cada 2 s só com a página
+  visível) e grade de cards do hardware — CPU (núcleos/threads), GPU
+  (VRAM/driver), memória (tipo DDR4/DDR5 e velocidade real), disco do
+  sistema (modelo, NVMe/SSD/HDD, capacidade), sistema, placa-mãe,
+  monitor (resolução/Hz/ms por quadro) e rede. Fontes sem
+  dependências: CPU por delta de `GetSystemTimes`, memória por
+  `GlobalMemoryStatusEx`, disco por `disk_usage` + `Get-PhysicalDisk`,
+  GPU por `nvidia-smi` quando existe (uso, temperatura e VRAM; sem
+  ele — AMD/Intel — o card mostra "—", sem inventar; temperatura de
+  CPU não é exibida por não haver fonte confiável no Windows). VRAM
+  vem do `nvidia-smi` ou do registro (`qwMemorySize`), nunca do
+  `AdapterRAM` do WMI, que estoura em placas de 4 GB+. Tudo somente
   leitura. Ao lado de cada função, **✓ verde** se já está otimizada,
   **✗ vermelho** se não está (estado real detectado, o mesmo dos
   toggles) ou **?** quando não dá para detectar (sem chute). Itens
@@ -481,3 +492,51 @@ local.
 A **validade só começa na ativação**, não na geração: uma key de 30
 dias gerada hoje e ativada daqui a 30 dias vale por 30 dias inteiros
 a partir da ativação.
+
+### Dashboard de hardware, BIOS, novas funções e Limpeza (v0.5.2)
+
+- **Visão geral como dashboard**: cards de uso ao vivo (CPU/GPU/
+  memória/armazenamento, a cada 2 s com a página visível) e grade de
+  hardware (CPU, GPU/VRAM, RAM DDR4/DDR5, disco NVMe/SSD/HDD, sistema,
+  placa-mãe, monitor, rede), mantendo modo máxima performance,
+  checklist (só itens principais) e avisos. Sem fonte confiável, o
+  card mostra "—" (ex.: GPU AMD/Intel sem `nvidia-smi`, temperatura
+  de CPU).
+- **Página BIOS (somente leitura + guia)**: hero de análise, checklist
+  ✓/✗/? do que o Windows expõe (versão/data da BIOS, placa-mãe, UEFI
+  vs Legacy/CSM, Secure Boot, TPM 2.0, XMP/DOCP inferido, virtualização,
+  Resizable BAR via BAR1 do `nvidia-smi`, Above 4G e PBO como "?") e,
+  para cada item, onde mexer no setup conforme o fabricante detectado
+  (Gigabyte/ASUS/MSI/ASRock) + avisos de segurança. O app **não escreve
+  variáveis UEFI nem altera a BIOS**; o botão **Reiniciar para a BIOS**
+  usa o recurso oficial do Windows (`shutdown /r /fw`, só UEFI, com
+  confirmação). CLI: `--bios`.
+- **Mais funções de PC em geral** (todas reversíveis com backup e selo
+  de evidência; experimentais fora do modo automático): efeitos visuais
+  para desempenho, transparência e animações desligadas, apps em
+  segundo plano, Delivery Optimization sem upload P2P, não perturbar,
+  Widgets e Copilot desligados, busca da web no Iniciar desligada,
+  telemetria no mínimo, Fast Startup, repetição de teclado rápida,
+  Sticky/Filter Keys desligados, Power Throttling e MPO desligados
+  (experimentais), VRR, Nagle por interface (experimental/placebo
+  provável) e **DNS rápido** com escolha Automático/1.1.1.1/8.8.8.8
+  salvando o anterior.
+- **Página Inicialização**: apps que abrem com o Windows (Run keys +
+  pasta Startup) com toggle por app via chave oficial
+  `StartupApproved`, igual ao Gerenciador de Tarefas.
+- **Perfil League of Legends** na página Jogos: detecta a instalação e
+  edita só os arquivos de configuração oficiais (`game.cfg`,
+  `LeagueClientSettings.yaml`) com backup `.bak` — LowSpecMode, fechar
+  cliente durante a partida, V-Sync desligado e sombras no mínimo.
+  Chave não encontrada = "?" e nada é editado. Sem tocar em processo,
+  sem overlay.
+- **Página Limpeza** com botão circular **SCAN → LIMPAR**: análise por
+  categoria com checkbox, quantidade e tamanho (temporários do usuário
+  e do Windows só com mais de 24h, Prefetch com aviso honesto de que
+  limpar não acelera, cache de shaders, miniaturas, logs antigos,
+  dumps, cache do Windows Update, lixeira e pastas vazias só nas áreas
+  de temp). LIMPAR apaga só o marcado, ignora arquivo em uso/recente
+  contando no relatório final, e registra no log. Nunca toca em
+  documentos/downloads/área de trabalho e **não tem limpador de
+  registro**. Categorias admin vêm com chip e ficam desmarcadas sem
+  elevação. CLI: `--limpeza-scan` (só analisa).

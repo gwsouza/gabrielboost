@@ -27,6 +27,7 @@ import urllib.request
 import json
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -151,6 +152,192 @@ STATIC_TWEAKS: tuple[Tweak, ...] = (
         ),
         needs_admin=True,
         needs_reboot=True,
+    ),
+    Tweak(
+        id="visual_fx_performance",
+        title="Efeitos visuais para desempenho",
+        description="Reduz sombras/animações do Explorer. Muda a estética do Windows; ganho maior em PC fraco.",
+        evidence="média",
+        default=False,
+        values=(RegValue("HKCU",
+                         r"Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects",
+                         "VisualFXSetting", 2),),
+    ),
+    Tweak(
+        id="transparency_off",
+        title="Transparência do Windows desligada",
+        description="Desliga o efeito acrílico/transparente de janelas e barra de tarefas.",
+        evidence="média",
+        default=False,
+        values=(RegValue("HKCU",
+                         r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                         "EnableTransparency", 0),),
+    ),
+    Tweak(
+        id="animations_off",
+        title="Animações do Windows desligadas",
+        description="Janelas e barra de tarefas sem animação: sensação de resposta mais rápida.",
+        evidence="média",
+        default=False,
+        values=(
+            RegValue("HKCU",
+                     r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                     "TaskbarAnimations", 0),
+            RegValue("HKCU", r"Control Panel\Desktop\WindowMetrics",
+                     "MinAnimate", "0", "SZ"),
+        ),
+    ),
+    Tweak(
+        id="background_apps_off",
+        title="Apps em segundo plano desligados",
+        description="Apps da Microsoft Store param de rodar em fundo (menos CPU/RAM em idle).",
+        evidence="média",
+        default=False,
+        values=(RegValue("HKCU",
+                         r"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications",
+                         "GlobalUserDisabled", 1),),
+    ),
+    Tweak(
+        id="delivery_optimization_off",
+        title="Delivery Optimization sem upload P2P",
+        description="Windows Update baixa só da Microsoft, sem enviar atualizações para outros PCs (economiza upload).",
+        evidence="média",
+        default=False,
+        values=(RegValue("HKLM",
+                         r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization",
+                         "DODownloadMode", 0),),
+        needs_admin=True,
+    ),
+    Tweak(
+        id="notifications_off",
+        title="Não perturbar: notificações desligadas",
+        description="Sem banners de notificação interrompendo o jogo (o Game Mode já reduz, isto desliga de vez).",
+        evidence="média",
+        default=False,
+        values=(RegValue("HKCU",
+                         r"Software\Microsoft\Windows\CurrentVersion\PushNotifications",
+                         "ToastEnabled", 0),),
+    ),
+    Tweak(
+        id="widgets_off",
+        title="Widgets/Notícias da barra de tarefas desligados",
+        description="Remove o painel de notícias/clima da barra de tarefas e seus processos em fundo.",
+        evidence="média",
+        default=False,
+        values=(RegValue("HKCU",
+                         r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                         "TaskbarDa", 0),),
+    ),
+    Tweak(
+        id="copilot_off",
+        title="Copilot desligado",
+        description="Desativa o Copilot do Windows para o seu usuário.",
+        evidence="média",
+        default=False,
+        values=(RegValue("HKCU",
+                         r"Software\Policies\Microsoft\Windows\WindowsCopilot",
+                         "TurnOffWindowsCopilot", 1),),
+    ),
+    Tweak(
+        id="web_search_off",
+        title="Busca da web no menu Iniciar desligada",
+        description="A busca do Iniciar procura só no PC: mais rápida e sem resultados da web.",
+        evidence="média",
+        default=False,
+        values=(
+            RegValue("HKCU",
+                     r"Software\Microsoft\Windows\CurrentVersion\Search",
+                     "BingSearchEnabled", 0),
+            RegValue("HKCU",
+                     r"Software\Policies\Microsoft\Windows\Explorer",
+                     "DisableSearchBoxSuggestions", 1),
+        ),
+    ),
+    Tweak(
+        id="telemetry_min",
+        title="Telemetria no mínimo (básico)",
+        description="Reduz os dados de diagnóstico enviados à Microsoft ao nível básico permitido.",
+        evidence="experimental",
+        default=False,
+        values=(RegValue("HKLM",
+                         r"SOFTWARE\Policies\Microsoft\Windows\DataCollection",
+                         "AllowTelemetry", 1),),
+        needs_admin=True,
+    ),
+    Tweak(
+        id="fast_startup_off",
+        title="Inicialização rápida desligada (Fast Startup)",
+        description="Desligar de verdade ao encerrar: evita drivers presos entre sessões. Boot pode ficar alguns segundos mais lento.",
+        evidence="experimental",
+        default=False,
+        values=(RegValue("HKLM",
+                         r"SYSTEM\CurrentControlSet\Control\Session Manager\Power",
+                         "HiberbootEnabled", 0),),
+        needs_admin=True,
+        needs_reboot=True,
+    ),
+    Tweak(
+        id="keyboard_repeat_fast",
+        title="Teclado: repetição rápida (atraso mínimo)",
+        description="Atraso de repetição no mínimo e taxa no máximo, padrão de quem joga no teclado.",
+        evidence="média",
+        default=False,
+        values=(
+            RegValue("HKCU", r"Control Panel\Keyboard",
+                     "KeyboardDelay", "0", "SZ"),
+            RegValue("HKCU", r"Control Panel\Keyboard",
+                     "KeyboardSpeed", "31", "SZ"),
+        ),
+    ),
+    Tweak(
+        id="sticky_filter_keys_off",
+        title="Teclas de aderência/filtragem desligadas",
+        description="Sem pop-up de Sticky Keys ao apertar Shift 5x no meio da partida.",
+        evidence="alta (evita interrupção)",
+        default=False,
+        values=(
+            RegValue("HKCU", r"Control Panel\Accessibility\StickyKeys",
+                     "Flags", "506", "SZ"),
+            RegValue("HKCU", r"Control Panel\Accessibility\Keyboard Response",
+                     "Flags", "122", "SZ"),
+            RegValue("HKCU", r"Control Panel\Accessibility\ToggleKeys",
+                     "Flags", "58", "SZ"),
+        ),
+    ),
+    Tweak(
+        id="power_throttling_off",
+        title="Power Throttling desligado",
+        description="Impede o Windows de reduzir a CPU de tarefas em fundo. Pode aumentar consumo; teste A/B.",
+        evidence="experimental",
+        default=False,
+        values=(RegValue("HKLM",
+                         r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling",
+                         "PowerThrottlingOff", 1),),
+        needs_admin=True,
+        needs_reboot=True,
+    ),
+    Tweak(
+        id="mpo_off",
+        title="MPO (Multi-Plane Overlay) desligado",
+        description="Correção conhecida para flicker/stutter com alguns drivers. Só ligue se tiver o sintoma.",
+        evidence="experimental",
+        default=False,
+        values=(RegValue("HKLM",
+                         r"SOFTWARE\Microsoft\Windows\Dwm",
+                         "OverlayTestMode", 5),),
+        needs_admin=True,
+        needs_reboot=True,
+    ),
+    Tweak(
+        id="vrr_on",
+        title="Taxa de atualização variável (VRR) ligada",
+        description="Otimização de VRR do Windows para monitores FreeSync/G-Sync compatíveis.",
+        evidence="experimental",
+        default=False,
+        values=(RegValue("HKCU",
+                         r"Software\Microsoft\DirectX\UserGpuPreferences",
+                         "DirectXUserGlobalSettings",
+                         "VRROptimizeEnable=1;", "SZ"),),
     ),
 )
 
@@ -392,12 +579,73 @@ def save_selected_game_exe(path: str) -> str:
     return cleaned
 
 
+def nagle_tweak(interface_guids: list[str]) -> Tweak | None:
+    """Tweak do algoritmo de Nagle por interface de rede (experimental)."""
+    values = []
+    for guid in interface_guids:
+        base = (r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
+                rf"\Interfaces\{guid}")
+        values.append(RegValue("HKLM", base, "TcpAckFrequency", 1))
+        values.append(RegValue("HKLM", base, "TCPNoDelay", 1))
+    if not values:
+        return None
+    return Tweak(
+        id="nagle_off",
+        title="Algoritmo de Nagle desligado (TcpAckFrequency/TCPNoDelay)",
+        description="Clássico dos guias de ping. Evidência fraca em jogos "
+                    "modernos (UDP); incluído só para teste A/B reversível.",
+        evidence="experimental (placebo provável)",
+        default=False,
+        values=tuple(values),
+        needs_admin=True,
+        needs_reboot=True,
+    )
+
+
+def network_interface_guids() -> list[str]:
+    """GUIDs das interfaces TCP/IP com IP configurado (Windows)."""
+    if not IS_WINDOWS:
+        return []
+    base = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
+    guids = []
+    try:
+        with winreg.OpenKey(HIVES["HKLM"], base) as key:
+            index = 0
+            while True:
+                try:
+                    guid = winreg.EnumKey(key, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with winreg.OpenKey(key, guid) as sub:
+                        for name in ("DhcpIPAddress", "IPAddress"):
+                            try:
+                                value, _ = winreg.QueryValueEx(sub, name)
+                            except OSError:
+                                continue
+                            text = (value[0] if isinstance(value, list)
+                                    and value else value)
+                            if text and str(text) != "0.0.0.0":
+                                guids.append(guid)
+                                break
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    return guids
+
+
 def dynamic_tweaks() -> list[Tweak]:
-    """Tweaks por aplicativo, para o jogo escolhido na página Jogos."""
+    """Tweaks dinâmicos: jogo escolhido + Nagle por interface."""
+    tweaks: list[Tweak] = []
+    nagle = nagle_tweak(network_interface_guids())
+    if nagle:
+        tweaks.append(nagle)
     exe = selected_game_exe()
     if not exe:
-        return []
-    return [
+        return tweaks
+    return tweaks + [
         Tweak(
             id="gpu_preference_jogo",
             title=f"{exe.name} sempre na GPU dedicada (alto desempenho)",
@@ -609,7 +857,31 @@ TWEAK_CATEGORY = {
     "network_throttling_off": "Rede",
     "gpu_preference_jogo": "Jogos",
     "fullscreen_opt_off": "Jogos",
+    "visual_fx_performance": "Windows",
+    "transparency_off": "Windows",
+    "animations_off": "Windows",
+    "background_apps_off": "Windows",
+    "delivery_optimization_off": "Windows",
+    "notifications_off": "Windows",
+    "widgets_off": "Windows",
+    "copilot_off": "Windows",
+    "web_search_off": "Windows",
+    "telemetry_min": "Windows",
+    "fast_startup_off": "Windows",
+    "keyboard_repeat_fast": "Mouse",
+    "sticky_filter_keys_off": "Mouse",
+    "power_throttling_off": "Registro",
+    "mpo_off": "Registro",
+    "vrr_on": "Registro",
+    "nagle_off": "Rede",
 }
+
+# Checklist da Visão geral: só os itens principais (sem poluir).
+CHECKLIST_TWEAK_IDS = (
+    "game_mode", "game_dvr_off", "mouse_accel_off", "hags",
+    "usb_selective_suspend_off", "background_apps_off",
+    "gpu_preference_jogo", "fullscreen_opt_off",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1559,6 +1831,7 @@ def normalize_pc_info(raw: Any, monitor: dict | None = None,
     sticks = [s for s in sticks if isinstance(s, dict)]
     os_info = hw.get("os") if isinstance(hw.get("os"), dict) else {}
     board = hw.get("board") if isinstance(hw.get("board"), dict) else {}
+    disk = hw.get("disk") if isinstance(hw.get("disk"), dict) else {}
     monitor = monitor or {}
 
     def _int(value: Any) -> int | None:
@@ -1567,6 +1840,30 @@ def normalize_pc_info(raw: Any, monitor: dict | None = None,
         except (TypeError, ValueError):
             return None
 
+    # Tipo da RAM pelo SMBIOSMemoryType (26=DDR4, 34=DDR5, 24=DDR3);
+    # sem código conhecido, fica None (não chuta).
+    ram_types = {20: "DDR", 21: "DDR2", 24: "DDR3", 26: "DDR4", 34: "DDR5"}
+    ram_type = next((ram_types[_int(s.get("SMBIOSMemoryType"))]
+                     for s in sticks
+                     if _int(s.get("SMBIOSMemoryType")) in ram_types), None)
+    # VRAM: registro (qwMemorySize, 64 bits) é confiável; AdapterRAM do
+    # WMI é 32 bits e estoura em placas de 4 GB+ — só vale abaixo disso.
+    vram_bytes = _int(hw.get("vram_bytes"))
+    if not vram_bytes:
+        adapter_ram = _int(gpu.get("AdapterRAM"))
+        if adapter_ram and adapter_ram < 3 * 1024 ** 3:  # teto ~4 GB = overflow
+            vram_bytes = adapter_ram
+    # Tipo do disco do sistema: barramento NVMe manda; senão o MediaType.
+    bus = str(disk.get("BusType") or "")
+    media = str(disk.get("MediaType") or "")
+    if "nvme" in bus.lower():
+        disk_type = "NVMe"
+    elif media.lower() in ("ssd", "hdd"):
+        disk_type = media.upper()
+    elif "ssd" in media.lower():
+        disk_type = "SSD"
+    else:
+        disk_type = None
     total_bytes = sum(_int(s.get("Capacity")) or 0 for s in sticks)
     speeds = [_int(s.get("ConfiguredClockSpeed")) for s in sticks]
     nominal = [_int(s.get("Speed")) for s in sticks]
@@ -1577,6 +1874,14 @@ def normalize_pc_info(raw: Any, monitor: dict | None = None,
         "gpu": gpu.get("Name"),
         "gpu_driver": gpu.get("DriverVersion"),
         "gpu_driver_data": _driver_date_iso(gpu.get("DriverDate")),
+        "gpu_vram_gb": (round(vram_bytes / (1024 ** 3))
+                        if vram_bytes else None),
+        "ram_tipo": ram_type,
+        "disco_modelo": (disk.get("FriendlyName") or disk.get("Model")
+                         or None),
+        "disco_tipo": disk_type,
+        "disco_total_gb": (round(_int(disk.get("Size")) / (1024 ** 3))
+                           if _int(disk.get("Size")) else None),
         "ram_total_gb": round(total_bytes / (1024 ** 3)) if total_bytes else None,
         "ram_velocidade_mhz": min([s for s in speeds if s], default=None),
         "ram_nominal_mhz": min([s for s in nominal if s], default=None),
@@ -1597,12 +1902,330 @@ def pc_info() -> dict:
         return normalize_pc_info({}, monitor_modes(), "Desconhecida")
     raw = powershell_json(
         "$cpu=Get-CimInstance Win32_Processor | Select-Object -First 1 Name,NumberOfCores,NumberOfLogicalProcessors;"
-        "$gpu=Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,DriverDate;"
-        "$ram=Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity,Speed,ConfiguredClockSpeed;"
+        "$gpu=Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,DriverDate,AdapterRAM;"
+        "$ram=Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity,Speed,ConfiguredClockSpeed,SMBIOSMemoryType;"
         "$os=Get-CimInstance Win32_OperatingSystem | Select-Object Caption,BuildNumber;"
         "$board=Get-CimInstance Win32_BaseBoard | Select-Object Manufacturer,Product;"
-        "[pscustomobject]@{cpu=$cpu;gpu=$gpu;ram=$ram;os=$os;board=$board} | ConvertTo-Json -Depth 4")
-    return normalize_pc_info(raw, monitor_modes(), detect_connection())
+        "$vram=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue | ForEach-Object { $_." + "'HardwareInformation.qwMemorySize'" + " } | Measure-Object -Maximum).Maximum;"
+        "$part=Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction SilentlyContinue;"
+        "$pd=$null; if($part){$pd=Get-PhysicalDisk | Where-Object DeviceId -eq $part.DiskNumber | Select-Object -First 1 FriendlyName,MediaType,BusType,Size};"
+        "[pscustomobject]@{cpu=$cpu;gpu=$gpu;ram=$ram;os=$os;board=$board;vram_bytes=$vram;disk=$pd} | ConvertTo-Json -Depth 4")
+    info = normalize_pc_info(raw, monitor_modes(), detect_connection())
+    gpu_live = query_nvidia_smi()
+    if gpu_live.get("mem_total_mb"):
+        info["gpu_vram_gb"] = round(gpu_live["mem_total_mb"] / 1024)
+    return info
+
+
+# ---------------------------------------------------------------------------
+# Dashboard de hardware: uso ao vivo (CPU/GPU/memória/armazenamento)
+# Fontes sem dependências e sem inventar: sem fonte confiável = None ("—").
+# ---------------------------------------------------------------------------
+
+def parse_nvidia_smi(text: str) -> dict:
+    """CSV do nvidia-smi (util,temp,mem_used,mem_total em MiB).
+
+    Com várias GPUs, fica a de maior VRAM (a dedicada). Campos "[N/A]"
+    viram None. Sem linha válida, dict vazio.
+    """
+    best: dict = {}
+    for line in (text or "").splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 4:
+            continue
+        values: list[float | None] = []
+        for part in parts[:4]:
+            try:
+                values.append(float(part))
+            except ValueError:
+                values.append(None)
+        if values[3] is None and values[0] is None:
+            continue
+        candidate = {"util_pct": values[0], "temp_c": values[1],
+                     "mem_used_mb": values[2], "mem_total_mb": values[3]}
+        if (candidate["mem_total_mb"] or 0) >= (best.get("mem_total_mb") or 0):
+            best = candidate
+    return best
+
+
+def query_nvidia_smi() -> dict:
+    """Uso/temp/VRAM da GPU NVIDIA; {} quando não há nvidia-smi."""
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return {}
+    out = run([exe, "--query-gpu=utilization.gpu,temperature.gpu,"
+               "memory.used,memory.total",
+               "--format=csv,noheader,nounits"], timeout=5)
+    return parse_nvidia_smi(out)
+
+
+def cpu_times() -> tuple[int, int] | None:
+    """(total, ocioso) acumulados do sistema, para % por delta."""
+    if IS_WINDOWS:
+        try:
+            import ctypes
+
+            class FILETIME(ctypes.Structure):
+                _fields_ = [("low", ctypes.c_ulong),
+                            ("high", ctypes.c_ulong)]
+
+            idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
+            if not ctypes.windll.kernel32.GetSystemTimes(
+                    ctypes.byref(idle), ctypes.byref(kernel),
+                    ctypes.byref(user)):
+                return None
+
+            def value(ft) -> int:
+                return (ft.high << 32) | ft.low
+
+            # kernel já inclui o tempo ocioso
+            return value(kernel) + value(user), value(idle)
+        except Exception:
+            return None
+    try:  # Linux (dev/testes): /proc/stat
+        fields = [int(x) for x in
+                  Path("/proc/stat").read_text().splitlines()[0].split()[1:]]
+        return sum(fields), fields[3] + (fields[4] if len(fields) > 4 else 0)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def cpu_percent(previous: tuple[int, int] | None,
+                current: tuple[int, int] | None) -> float | None:
+    """% de CPU entre duas amostras de cpu_times(); None sem delta."""
+    if not previous or not current:
+        return None
+    total_delta = current[0] - previous[0]
+    idle_delta = current[1] - previous[1]
+    if total_delta <= 0:
+        return None
+    busy = 1.0 - (idle_delta / total_delta)
+    return round(max(0.0, min(1.0, busy)) * 100, 1)
+
+
+def memory_usage() -> dict:
+    """Uso de RAM: {pct, usado_gb, total_gb} (None onde não detecta)."""
+    if IS_WINDOWS:
+        try:
+            import ctypes
+
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong),
+                            ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            status = MEMORYSTATUSEX()
+            status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(
+                    ctypes.byref(status)):
+                total = status.ullTotalPhys / (1024 ** 3)
+                used = total - status.ullAvailPhys / (1024 ** 3)
+                return {"pct": float(status.dwMemoryLoad),
+                        "usado_gb": round(used, 1),
+                        "total_gb": round(total, 1)}
+        except Exception:
+            pass
+        return {"pct": None, "usado_gb": None, "total_gb": None}
+    try:  # Linux (dev/testes)
+        data = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            key, _, rest = line.partition(":")
+            data[key] = int(rest.split()[0])  # KiB
+        total = data["MemTotal"] / (1024 ** 2)
+        used = total - data.get("MemAvailable", 0) / (1024 ** 2)
+        return {"pct": round(used / total * 100, 1) if total else None,
+                "usado_gb": round(used, 1), "total_gb": round(total, 1)}
+    except (OSError, ValueError, KeyError, IndexError):
+        return {"pct": None, "usado_gb": None, "total_gb": None}
+
+
+def disk_usage_info(path: str | None = None) -> dict:
+    """Uso do disco do sistema: {pct, livre_gb, total_gb}."""
+    target = path or (os.environ.get("SystemDrive", "C:") + "\\"
+                      if IS_WINDOWS else "/")
+    try:
+        usage = shutil.disk_usage(target)
+    except OSError:
+        return {"pct": None, "livre_gb": None, "total_gb": None}
+    return {"pct": round(usage.used / usage.total * 100, 1)
+            if usage.total else None,
+            "livre_gb": round(usage.free / (1024 ** 3)),
+            "total_gb": round(usage.total / (1024 ** 3))}
+
+
+_CPU_SAMPLE: dict[str, Any] = {"previous": None}
+
+
+def live_usage() -> dict:
+    """Foto do uso ao vivo para os cards do topo do dashboard.
+
+    CPU por delta entre chamadas (primeira chamada: None); GPU só via
+    nvidia-smi (AMD/Intel sem fonte simples = None, mostra "—").
+    Temperatura de CPU não entra: sem fonte confiável no Windows.
+    """
+    current = cpu_times()
+    cpu_pct = cpu_percent(_CPU_SAMPLE["previous"], current)
+    _CPU_SAMPLE["previous"] = current
+    gpu = query_nvidia_smi()
+    return {"cpu_pct": cpu_pct,
+            "gpu_pct": gpu.get("util_pct"),
+            "gpu_temp_c": gpu.get("temp_c"),
+            "gpu_mem_used_mb": gpu.get("mem_used_mb"),
+            "gpu_mem_total_mb": gpu.get("mem_total_mb"),
+            "memoria": memory_usage(),
+            "disco": disk_usage_info()}
+
+
+def truncate_text(text: Any, max_chars: int) -> str:
+    """Trunca com reticências sem cortar no meio de forma feia."""
+    value = str(text or "").strip()
+    if len(value) <= max_chars:
+        return value
+    return value[:max(1, max_chars - 1)].rstrip() + "…"
+
+
+def usage_tone(pct: float | None) -> str:
+    """Tom semântico da barra de uso: ok | warn | accent | muted."""
+    if pct is None:
+        return "muted"
+    if pct >= 90:
+        return "accent"
+    if pct >= 70:
+        return "warn"
+    return "ok"
+
+
+def format_pct(pct: float | None) -> str:
+    return "—" if pct is None else f"{pct:.0f}%"
+
+
+def usage_cards(usage: dict) -> list[dict]:
+    """Cards de uso ao vivo (topo do dashboard), prontos para desenhar."""
+    memoria = usage.get("memoria") or {}
+    disco = usage.get("disco") or {}
+    gpu_detail = ""
+    if usage.get("gpu_temp_c") is not None:
+        gpu_detail = f"{usage['gpu_temp_c']:.0f} °C"
+    if usage.get("gpu_mem_used_mb") and usage.get("gpu_mem_total_mb"):
+        vram = (f"VRAM {usage['gpu_mem_used_mb'] / 1024:.1f} de "
+                f"{usage['gpu_mem_total_mb'] / 1024:.0f} GB")
+        gpu_detail = f"{gpu_detail} · {vram}" if gpu_detail else vram
+    mem_detail = (f"{memoria['usado_gb']:.1f} de {memoria['total_gb']:.0f} GB"
+                  if memoria.get("usado_gb") is not None
+                  and memoria.get("total_gb") else "")
+    disk_detail = (f"{disco['livre_gb']} GB livres de {disco['total_gb']} GB"
+                   if disco.get("livre_gb") is not None
+                   and disco.get("total_gb") else "")
+    return [
+        {"id": "cpu", "titulo": "CPU", "pct": usage.get("cpu_pct"),
+         "detalhe": ""},
+        {"id": "gpu", "titulo": "GPU", "pct": usage.get("gpu_pct"),
+         "detalhe": gpu_detail},
+        {"id": "memoria", "titulo": "Memória", "pct": memoria.get("pct"),
+         "detalhe": mem_detail},
+        {"id": "disco", "titulo": "Armazenamento", "pct": disco.get("pct"),
+         "detalhe": disk_detail},
+    ]
+
+
+def hardware_cards(info: dict) -> list[dict]:
+    """Grade de cards de hardware a partir do diagnóstico (só leitura).
+
+    Cada card: título, valor principal, detalhe e chips [(texto, tom)].
+    Sem dado detectado, valor "—" — nunca inventa especificação.
+    """
+    def show(value: Any, suffix: str = "") -> str:
+        return f"{value}{suffix}" if value not in (None, "") else "—"
+
+    def clean_cpu(name: Any) -> str:
+        text = re.sub(r"\s+", " ", str(name or "")).strip()
+        text = re.sub(r"\s+\d+-Core Processor$", "", text)
+        return text or "—"
+
+    def clean_gpu(name: Any) -> str:
+        return re.sub(r"^NVIDIA GeForce\s+", "", str(name or "")).strip() or "—"
+
+    def clean_windows(name: Any) -> str:
+        text = re.sub(r"^Microsoft\s+", "", str(name or "")).strip()
+        return text or "—"
+
+    nucleos = info.get("cpu_nucleos")
+    threads = info.get("cpu_threads")
+    cpu_chips = []
+    if nucleos:
+        cpu_chips.append((f"{nucleos} núcleos", "accent"))
+    if threads:
+        cpu_chips.append((f"{threads} threads", "muted"))
+
+    gpu_chips = []
+    if info.get("gpu_vram_gb"):
+        gpu_chips.append((f"{info['gpu_vram_gb']} GB VRAM", "accent"))
+
+    ram_chips = []
+    if info.get("ram_tipo"):
+        ram_chips.append((info["ram_tipo"], "accent"))
+    if info.get("ram_velocidade_mhz"):
+        ram_chips.append((f"{info['ram_velocidade_mhz']} MHz", "muted"))
+
+    disk_chips = []
+    if info.get("disco_tipo"):
+        disk_chips.append((info["disco_tipo"], "accent"))
+
+    hz = info.get("monitor_hz")
+    monitor_value = (f"{info['monitor_largura']}×{info['monitor_altura']}"
+                     if info.get("monitor_largura") else "—")
+    monitor_chips = []
+    if hz:
+        monitor_chips.append((f"{hz} Hz", "accent"))
+        monitor_chips.append((f"{1000 / hz:.2f} ms/quadro", "muted"))
+
+    conexao = str(info.get("conexao") or "")
+    rede_chips = []
+    if conexao.startswith("Cabo"):
+        rede_chips.append(("Ethernet", "ok"))
+    elif conexao.startswith("Wi-Fi"):
+        rede_chips.append(("Wi-Fi", "warn"))
+
+    return [
+        {"id": "cpu", "titulo": "CPU", "valor": clean_cpu(info.get("cpu")),
+         "detalhe": "", "chips": cpu_chips},
+        {"id": "gpu", "titulo": "GPU", "valor": clean_gpu(info.get("gpu")),
+         "detalhe": (f"driver {info['gpu_driver']}"
+                     if info.get("gpu_driver") else ""),
+         "chips": gpu_chips},
+        {"id": "memoria", "titulo": "Memória",
+         "valor": show(info.get("ram_total_gb"), " GB"),
+         "detalhe": (f"nominal {info['ram_nominal_mhz']} MHz"
+                     if info.get("ram_nominal_mhz")
+                     and info.get("ram_nominal_mhz")
+                     != info.get("ram_velocidade_mhz") else ""),
+         "chips": ram_chips},
+        {"id": "disco", "titulo": "Armazenamento",
+         "valor": show(info.get("disco_modelo")),
+         "detalhe": show(info.get("disco_total_gb"), " GB")
+         if info.get("disco_total_gb") else "",
+         "chips": disk_chips},
+        {"id": "sistema", "titulo": "Sistema",
+         "valor": clean_windows(info.get("windows")),
+         "detalhe": (f"build {info['windows_build']}"
+                     if info.get("windows_build") else ""),
+         "chips": []},
+        {"id": "placa_mae", "titulo": "Placa-mãe",
+         "valor": (re.sub(r"\s+(Technology\s+)?Co\.,?\s*Ltd\.?\s*",
+                          " ", str(info.get("placa_mae") or "")).strip()
+                   or "—"),
+         "detalhe": "", "chips": []},
+        {"id": "monitor", "titulo": "Monitor", "valor": monitor_value,
+         "detalhe": "", "chips": monitor_chips},
+        {"id": "rede", "titulo": "Rede",
+         "valor": conexao or "—", "detalhe": "", "chips": rede_chips},
+    ]
 
 
 def _check_status(value: bool | None) -> str:
@@ -1625,6 +2248,8 @@ def build_checklist(tweak_states: dict[str, bool | None],
                       "status": _check_status(value), "detalhe": detail})
 
     for tweak in all_tweaks():
+        if tweak.id not in CHECKLIST_TWEAK_IDS:
+            continue
         add(tweak.id, tweak.title, TWEAK_CATEGORY.get(tweak.id, "Windows"),
             tweak_states.get(tweak.id))
     add("power_plan", "Plano de energia: Desempenho Máximo", "Windows",
@@ -1679,6 +2304,814 @@ def home_data() -> tuple[dict, list[dict]]:
         states = {t.id: None for t in all_tweaks()}
         power = None
     return info, build_checklist(states, power, info)
+
+
+# ---------------------------------------------------------------------------
+# Página BIOS: análise SOMENTE LEITURA + guia passo a passo.
+# O GS Boost não escreve variáveis UEFI nem altera a BIOS pelo Windows
+# (arriscado e fora do escopo): ele lê o que o Windows expõe, mostra
+# ✓/✗/? e ensina onde mexer. O único botão de ação é o recurso oficial
+# do Windows de reiniciar direto para o setup (shutdown /r /fw).
+# ---------------------------------------------------------------------------
+
+BIOS_VENDORS = {
+    "gigabyte": {"nome": "Gigabyte", "tecla": "Del"},
+    "asus": {"nome": "ASUS", "tecla": "Del ou F2"},
+    "msi": {"nome": "MSI", "tecla": "Del"},
+    "asrock": {"nome": "ASRock", "tecla": "Del ou F2"},
+    "generico": {"nome": "sua placa-mãe", "tecla": "Del ou F2"},
+}
+
+# Onde cada ajuste costuma ficar, por fabricante (menu típico).
+BIOS_GUIDES: dict[str, dict[str, str]] = {
+    "boot_uefi": {
+        "gigabyte": "Boot > CSM Support > Disabled (boot só UEFI)",
+        "asus": "Boot > CSM (Compatibility Support Module) > Launch CSM > Disabled",
+        "msi": "Settings > Advanced > Windows OS Configuration > BIOS UEFI/CSM Mode > UEFI",
+        "asrock": "Boot > CSM (Compatibility Support Module) > CSM > Disabled",
+        "generico": "menu Boot > CSM/Legacy > Disabled (boot só UEFI)"},
+    "secure_boot": {
+        "gigabyte": "Boot > Secure Boot > Secure Boot Enable > Enabled",
+        "asus": "Boot > Secure Boot > OS Type > Windows UEFI mode",
+        "msi": "Settings > Security > Secure Boot > Secure Boot > Enabled",
+        "asrock": "Security > Secure Boot > Secure Boot > Enabled",
+        "generico": "menu Boot/Security > Secure Boot > Enabled"},
+    "tpm": {
+        "gigabyte": "Settings > Miscellaneous > AMD CPU fTPM (ou Intel PTT) > Enabled",
+        "asus": "Advanced > AMD fTPM configuration (ou PCH-FW Configuration) > Enabled",
+        "msi": "Settings > Security > Trusted Computing > Security Device Support > Enable",
+        "asrock": "Advanced > CPU Configuration > AMD fTPM switch (ou Intel PTT) > Enabled",
+        "generico": "menu Advanced/Security > fTPM/PTT/Trusted Computing > Enabled"},
+    "xmp": {
+        "gigabyte": "Tweaker > Extreme Memory Profile (X.M.P.) > Profile 1",
+        "asus": "Ai Tweaker > Ai Overclock Tuner > D.O.C.P./XMP I",
+        "msi": "OC > Extreme Memory Profile (XMP) > Profile 1",
+        "asrock": "OC Tweaker > DRAM Configuration > Load XMP Setting > Profile 1",
+        "generico": "menu de overclock/memória > XMP/DOCP/EXPO > Profile 1"},
+    "virtualizacao": {
+        "gigabyte": "Tweaker > Advanced CPU Settings > SVM Mode (AMD) / VT-d (Intel) > Enabled",
+        "asus": "Advanced > CPU Configuration > SVM Mode (AMD) / Intel Virtualization Technology > Enabled",
+        "msi": "OC > Advanced CPU Configuration > SVM Mode (AMD) / Intel Virtualization Tech > Enabled",
+        "asrock": "Advanced > CPU Configuration > SVM Mode (AMD) / Intel Virtualization Technology > Enabled",
+        "generico": "menu Advanced > CPU > SVM/Virtualization Technology > Enabled"},
+    "rebar": {
+        "gigabyte": "Settings > IO Ports > Above 4G Decoding > Enabled e Re-Size BAR Support > Auto/Enabled",
+        "asus": "Advanced > PCI Subsystem Settings > Above 4G Decoding e Re-Size BAR Support > Enabled",
+        "msi": "Settings > Advanced > PCI Subsystem Settings > Above 4G memory e Re-Size BAR Support > Enabled",
+        "asrock": "Advanced > PCI Configuration > Above 4G Decoding e Re-Size BAR Support > Enabled",
+        "generico": "menu Advanced > PCI > Above 4G Decoding + Re-Size BAR > Enabled"},
+    "above4g": {
+        "gigabyte": "Settings > IO Ports > Above 4G Decoding > Enabled",
+        "asus": "Advanced > PCI Subsystem Settings > Above 4G Decoding > Enabled",
+        "msi": "Settings > Advanced > PCI Subsystem Settings > Above 4G memory/Crypto Currency mining > Enabled",
+        "asrock": "Advanced > PCI Configuration > Above 4G Decoding > Enabled",
+        "generico": "menu Advanced > PCI > Above 4G Decoding > Enabled"},
+    "pbo": {
+        "gigabyte": "Tweaker > Advanced CPU Settings > Precision Boost Overdrive > Advanced (AMD)",
+        "asus": "Ai Tweaker > Precision Boost Overdrive (AMD)",
+        "msi": "OC > Advanced CPU Configuration > AMD Overclocking > Precision Boost Overdrive",
+        "asrock": "Advanced > AMD CBS > NBIO Common Options > Precision Boost Overdrive",
+        "generico": "menu de overclock > Precision Boost Overdrive (AMD) / limites de energia (Intel)"},
+    "bios_versao": {
+        "generico": "atualize só pelo site oficial da placa-mãe e só se "
+                    "houver motivo (suporte a CPU nova, correção de bug); "
+                    "nunca desligue o PC durante a atualização"},
+}
+
+BIOS_SAFETY_TIPS = [
+    "Antes de mexer, salve um perfil das configurações atuais na BIOS "
+    "(Save Profile), para voltar atrás em segundos.",
+    "Mude uma coisa por vez e teste; se o PC não der vídeo, limpe a "
+    "CMOS conforme o manual da placa.",
+    "Não mexa em voltagens sem saber exatamente o que está fazendo — "
+    "XMP/DOCP, Secure Boot, TPM e Resizable BAR não exigem voltagem.",
+    "O GS Boost não altera a BIOS por você: esta página é leitura e "
+    "guia. Quem confirma cada mudança é você, no setup.",
+]
+
+
+def bios_vendor(board: Any) -> str:
+    """Fabricante da placa-mãe a partir do nome detectado."""
+    text = str(board or "").lower()
+    if "gigabyte" in text or "aorus" in text:
+        return "gigabyte"
+    if "asus" in text or "asustek" in text or "rog" in text:
+        return "asus"
+    if "micro-star" in text or "msi" in text:
+        return "msi"
+    if "asrock" in text:
+        return "asrock"
+    return "generico"
+
+
+def parse_nvidia_bar1(text: str) -> dict:
+    """BAR1 do `nvidia-smi -q`: total/used em MiB (p/ Resizable BAR)."""
+    result: dict[str, float | None] = {"bar1_total_mb": None,
+                                       "bar1_used_mb": None}
+    in_bar1 = False
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("BAR1 Memory Usage"):
+            in_bar1 = True
+            continue
+        if in_bar1:
+            match = re.match(r"(Total|Used)\s*:\s*([\d.]+)\s*MiB", stripped)
+            if match:
+                key = ("bar1_total_mb" if match.group(1) == "Total"
+                       else "bar1_used_mb")
+                result[key] = float(match.group(2))
+            elif stripped and not stripped.startswith(("Total", "Used",
+                                                      "Free")):
+                break
+    return result
+
+
+def rebar_status(bar1_total_mb: float | None,
+                 vram_mb: float | None) -> bool | None:
+    """Resizable BAR inferido: BAR1 cobrindo a VRAM = ligado.
+
+    BAR1 pequeno (≤512 MiB, padrão sem ReBAR) = desligado. Sem dado
+    confiável (AMD/Intel, sem nvidia-smi) = None ("?").
+    """
+    if not bar1_total_mb or not vram_mb:
+        return None
+    if bar1_total_mb >= vram_mb * 0.9:
+        return True
+    if bar1_total_mb <= 512:
+        return False
+    return None
+
+
+def normalize_bios_info(raw: Any) -> dict:
+    """Normaliza a leitura da BIOS (PowerShell) — só leitura."""
+    data = raw if isinstance(raw, dict) else {}
+    bios = data.get("bios") if isinstance(data.get("bios"), dict) else {}
+    board = data.get("board") if isinstance(data.get("board"), dict) else {}
+    cpu = data.get("cpu") if isinstance(data.get("cpu"), dict) else {}
+    tpm = data.get("tpm") if isinstance(data.get("tpm"), dict) else {}
+    sticks = data.get("ram") if isinstance(data.get("ram"), list) else (
+        [data.get("ram")] if isinstance(data.get("ram"), dict) else [])
+
+    def _int(value: Any) -> int | None:
+        try:
+            return int(value) or None
+        except (TypeError, ValueError):
+            return None
+
+    def _bool(value: Any) -> bool | None:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        if isinstance(value, str) and value.lower() in ("true", "false"):
+            return value.lower() == "true"
+        return None
+
+    speeds = [_int(s.get("ConfiguredClockSpeed"))
+              for s in sticks if isinstance(s, dict)]
+    nominal = [_int(s.get("Speed")) for s in sticks if isinstance(s, dict)]
+    # PEFirmwareType: 1 = BIOS/Legacy, 2 = UEFI (registro do Windows)
+    pe_type = _int(data.get("pe_firmware_type"))
+    boot_mode = {1: "Legacy/CSM", 2: "UEFI"}.get(pe_type)  # type: ignore[arg-type]
+    board_name = " ".join(str(x) for x in
+                          (board.get("Manufacturer"), board.get("Product"))
+                          if x) or None
+    return {
+        "bios_versao": bios.get("SMBIOSBIOSVersion"),
+        "bios_data": _driver_date_iso(bios.get("ReleaseDate")),
+        "bios_fabricante": bios.get("Manufacturer"),
+        "placa_mae": board_name,
+        "fabricante": bios_vendor(board_name or bios.get("Manufacturer")),
+        "boot_mode": boot_mode,
+        "secure_boot": _bool(data.get("secure_boot")),
+        "tpm_versao": (str(tpm.get("SpecVersion")).split(",")[0].strip()
+                       if tpm.get("SpecVersion") else None),
+        "tpm_ativado": _bool(tpm.get("IsEnabled_InitialValue")),
+        "ram_velocidade_mhz": min([s for s in speeds if s], default=None),
+        "ram_nominal_mhz": min([s for s in nominal if s], default=None),
+        "virtualizacao": _bool(cpu.get("VirtualizationFirmwareEnabled")),
+        "rebar": data.get("rebar") if isinstance(data.get("rebar"), bool)
+        else None,
+    }
+
+
+def build_bios_checklist(info: dict) -> list[dict]:
+    """Checklist ✓/✗/? da BIOS + guia onde mexer (por fabricante)."""
+    vendor = info.get("fabricante") or "generico"
+    items: list[dict] = []
+
+    def add(item_id: str, title: str, value: bool | None,
+            detail: str = "") -> None:
+        guide = ""
+        if value is not True:
+            guides = BIOS_GUIDES.get(item_id, {})
+            guide = guides.get(vendor) or guides.get("generico", "")
+        items.append({"id": item_id, "titulo": title,
+                      "status": _check_status(value), "detalhe": detail,
+                      "guia": guide})
+
+    versao = info.get("bios_versao")
+    data = info.get("bios_data")
+    add("bios_versao", "Versão da BIOS", True if versao else None,
+        " · ".join(str(x) for x in (versao, data) if x)
+        or "não detectada pelo Windows")
+    add("placa_mae", "Placa-mãe", True if info.get("placa_mae") else None,
+        info.get("placa_mae") or "não detectada pelo Windows")
+
+    boot = info.get("boot_mode")
+    add("boot_uefi", "Boot em modo UEFI (sem CSM/Legacy)",
+        True if boot == "UEFI" else (False if boot else None),
+        f"modo atual: {boot}" if boot else "não detectável pelo Windows")
+
+    secure = info.get("secure_boot")
+    add("secure_boot", "Secure Boot", secure,
+        "ligado" if secure else ("desligado" if secure is False
+                                 else "não detectável (exige UEFI)"))
+
+    tpm_version, tpm_on = info.get("tpm_versao"), info.get("tpm_ativado")
+    if tpm_version and tpm_version.startswith("2"):
+        add("tpm", "TPM 2.0", tpm_on is not False,
+            f"versão {tpm_version}" + ("" if tpm_on is not False
+                                       else " · desativado"))
+    elif tpm_version:
+        add("tpm", "TPM 2.0", False, f"versão {tpm_version} (antiga)")
+    else:
+        add("tpm", "TPM 2.0", None, "não detectado pelo Windows")
+
+    speed, nominal = (info.get("ram_velocidade_mhz"),
+                      info.get("ram_nominal_mhz"))
+    if speed and nominal:
+        add("xmp", "XMP/DOCP/EXPO da memória", speed >= nominal - 1,
+            f"RAM a {speed} MHz de {nominal} MHz nominais")
+    else:
+        add("xmp", "XMP/DOCP/EXPO da memória", None,
+            "velocidade da RAM não detectada")
+
+    virt = info.get("virtualizacao")
+    add("virtualizacao", "Virtualização (SVM/VT-x)", virt,
+        "ligada" if virt else ("desligada" if virt is False
+                               else "não detectável pelo Windows"))
+
+    rebar = info.get("rebar")
+    add("rebar", "Resizable BAR", rebar,
+        "ligado (BAR1 cobre a VRAM)" if rebar
+        else ("desligado (BAR1 pequeno)" if rebar is False
+              else "não detectável com confiança neste PC"))
+    add("above4g", "Above 4G Decoding", None,
+        "não detectável pelo Windows — confira no setup "
+        "(necessário para o Resizable BAR)")
+    add("pbo", "PBO / overclock de CPU", None,
+        "não detectável pelo Windows — ajuste manual e opcional; "
+        "não mexa em voltagem sem saber")
+    return items
+
+
+def bios_analysis() -> dict:
+    """Análise somente leitura da BIOS a partir do Windows."""
+    if not IS_WINDOWS:
+        info = normalize_bios_info({})
+        return {"info": info, "itens": build_bios_checklist(info),
+                "avisos": BIOS_SAFETY_TIPS}
+    raw = powershell_json(
+        "$bios=Get-CimInstance Win32_BIOS | Select-Object -First 1 "
+        "SMBIOSBIOSVersion,ReleaseDate,Manufacturer;"
+        "$board=Get-CimInstance Win32_BaseBoard | Select-Object "
+        "Manufacturer,Product;"
+        "$cpu=Get-CimInstance Win32_Processor | Select-Object -First 1 "
+        "VirtualizationFirmwareEnabled;"
+        "$ram=Get-CimInstance Win32_PhysicalMemory | Select-Object "
+        "Speed,ConfiguredClockSpeed;"
+        "$tpm=Get-CimInstance -Namespace "
+        "'root\\cimv2\\security\\microsofttpm' -ClassName Win32_Tpm "
+        "-ErrorAction SilentlyContinue | Select-Object -First 1 "
+        "SpecVersion,IsEnabled_InitialValue;"
+        "$pe=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\"
+        "Control' -Name PEFirmwareType -ErrorAction SilentlyContinue)."
+        "PEFirmwareType;"
+        "$sb=$null; try{$sb=Confirm-SecureBootUEFI -ErrorAction Stop}"
+        "catch{$sb=$null};"
+        "[pscustomobject]@{bios=$bios;board=$board;cpu=$cpu;ram=$ram;"
+        "tpm=$tpm;pe_firmware_type=$pe;secure_boot=$sb} | "
+        "ConvertTo-Json -Depth 4")
+    info = normalize_bios_info(raw)
+    exe = shutil.which("nvidia-smi")
+    if exe:
+        bar1 = parse_nvidia_bar1(run([exe, "-q"], timeout=10))
+        gpu = query_nvidia_smi()
+        info["rebar"] = rebar_status(bar1.get("bar1_total_mb"),
+                                     gpu.get("mem_total_mb"))
+    return {"info": info, "itens": build_bios_checklist(info),
+            "avisos": BIOS_SAFETY_TIPS}
+
+
+def format_bios_report(analysis: dict) -> str:
+    """Relatório limpo da análise de BIOS (CLI --bios e log)."""
+    info = analysis.get("info") or {}
+    vendor = BIOS_VENDORS.get(info.get("fabricante") or "generico",
+                              BIOS_VENDORS["generico"])
+    symbols = {"ok": "✓", "off": "✗", "unknown": "?"}
+    lines = ["Análise de BIOS (somente leitura — nada foi alterado)",
+             f"Placa-mãe: {info.get('placa_mae') or '?'} · "
+             f"BIOS {info.get('bios_versao') or '?'}"
+             + (f" ({info['bios_data']})" if info.get("bios_data") else ""),
+             f"Para entrar no setup: reinicie e aperte {vendor['tecla']} "
+             "na tela inicial, ou use o botão Reiniciar para a BIOS.",
+             ""]
+    for item in analysis.get("itens") or []:
+        lines.append(f"{symbols[item['status']]} {item['titulo']}"
+                     + (f" — {item['detalhe']}" if item["detalhe"] else ""))
+        if item.get("guia"):
+            lines.append(f"    onde mexer: {item['guia']}")
+    lines += ["", "Segurança:"] + [f"- {tip}" for tip in
+                                   analysis.get("avisos") or []]
+    return "\n".join(lines)
+
+
+def reboot_to_bios() -> str:
+    """Reinicia direto para o setup via recurso oficial do Windows.
+
+    Só funciona em boot UEFI; quem chama confirma com o usuário antes.
+    """
+    if not IS_WINDOWS:
+        return "Reiniciar para a BIOS só está disponível no Windows."
+    out = run(["shutdown", "/r", "/fw", "/t", "0"], timeout=15)
+    log_event("BIOS_REINICIAR", "shutdown /r /fw /t 0")
+    return out.strip() or "Reiniciando para o setup da BIOS…"
+
+
+# ---------------------------------------------------------------------------
+# Inicialização: apps que abrem com o Windows (StartupApproved oficial)
+# ---------------------------------------------------------------------------
+
+STARTUP_RUN_KEYS = (
+    ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run",
+     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
+    ("HKLM", r"Software\Microsoft\Windows\CurrentVersion\Run",
+     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
+    ("HKLM", r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Run",
+     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32"),
+)
+
+
+def parse_startup_approved(value: Any) -> bool:
+    """StartupApproved: 1º byte 2 = habilitado, 3 = desabilitado.
+
+    Sem registro de aprovação, o app está habilitado (padrão).
+    """
+    if isinstance(value, (bytes, bytearray)) and value:
+        return value[0] != 3
+    return True
+
+
+def startup_approved_bytes(enabled: bool) -> bytes:
+    """Valor binário oficial: 02/03 + timestamp FILETIME (8 bytes)."""
+    stamp = int((time.time() + 11644473600) * 10_000_000)
+    return bytes([2 if enabled else 3]) + b"\x00\x00\x00" + \
+        stamp.to_bytes(8, "little")
+
+
+def startup_entries() -> list[dict]:
+    """Apps de inicialização (Run keys + pasta Startup), com estado."""
+    if not IS_WINDOWS:
+        return []
+    entries: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for hive, run_path, approved_path in STARTUP_RUN_KEYS:
+        try:
+            with winreg.OpenKey(HIVES[hive], run_path) as key:
+                index = 0
+                while True:
+                    try:
+                        name, command, _ = winreg.EnumValue(key, index)
+                    except OSError:
+                        break
+                    index += 1
+                    if (hive, name.lower()) in seen:
+                        continue
+                    seen.add((hive, name.lower()))
+                    approved = reg_read(RegValue(hive, approved_path, name,
+                                                 None, "BINARY"))
+                    entries.append({
+                        "nome": name, "comando": str(command),
+                        "origem": f"{hive} Run", "hive": hive,
+                        "approved_path": approved_path,
+                        "habilitado": parse_startup_approved(approved)})
+        except OSError:
+            continue
+    for folder, hive in (
+            (Path(os.environ.get("APPDATA", "")) /
+             r"Microsoft\Windows\Start Menu\Programs\Startup", "HKCU"),
+            (Path(os.environ.get("ProgramData", "")) /
+             r"Microsoft\Windows\Start Menu\Programs\Startup", "HKLM")):
+        try:
+            items = sorted(folder.iterdir())
+        except OSError:
+            continue
+        for item in items:
+            if item.suffix.lower() not in (".lnk", ".url", ".bat", ".exe"):
+                continue
+            approved_path = (r"Software\Microsoft\Windows\CurrentVersion"
+                             r"\Explorer\StartupApproved\StartupFolder")
+            approved = reg_read(RegValue(hive, approved_path, item.name,
+                                         None, "BINARY"))
+            entries.append({
+                "nome": item.stem, "comando": str(item),
+                "origem": "Pasta Startup", "hive": hive,
+                "approved_path": approved_path, "approved_name": item.name,
+                "habilitado": parse_startup_approved(approved)})
+    return sorted(entries, key=lambda e: e["nome"].lower())
+
+
+def set_startup_enabled(entry: dict, enabled: bool) -> str:
+    """Liga/desliga um app de inicialização via StartupApproved.
+
+    Não apaga o comando: só marca aprovado/desaprovado, como o
+    Gerenciador de Tarefas faz. Original vai para o backup.
+    """
+    if not IS_WINDOWS:
+        return "Inicialização só pode ser alterada no Windows."
+    name = entry.get("approved_name") or entry["nome"]
+    rv = RegValue(entry["hive"], entry["approved_path"], name, None,
+                  "BINARY")
+    backup = load_backup()
+    backup = merge_backup(backup, {backup_key(rv): None})
+    save_backup(backup)
+    with winreg.CreateKey(HIVES[rv.hive], rv.path) as key:
+        winreg.SetValueEx(key, rv.name, 0, winreg.REG_BINARY,
+                          startup_approved_bytes(enabled))
+    log_event("INICIALIZACAO_ON" if enabled else "INICIALIZACAO_OFF",
+              f"{entry['nome']} ({entry['origem']})")
+    return (f"{entry['nome']} {'volta a abrir' if enabled else 'não abre mais'} "
+            "com o Windows.")
+
+
+# ---------------------------------------------------------------------------
+# DNS rápido com escolha (reversível, salva o anterior)
+# ---------------------------------------------------------------------------
+
+DNS_CHOICES = {"automatico": None, "cloudflare": "1.1.1.1",
+               "google": "8.8.8.8"}
+
+
+def parse_dns_servers(raw: Any) -> dict:
+    """Normaliza Get-DnsClientServerAddress para {adaptador: [dns...]}."""
+    rows = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict)
+                                               else [])
+    result: dict[str, list[str]] = {}
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("InterfaceAlias"):
+            continue
+        servers = row.get("ServerAddresses") or []
+        if isinstance(servers, str):
+            servers = [servers]
+        result[str(row["InterfaceAlias"])] = [str(s) for s in servers if s]
+    return result
+
+
+def dns_status() -> dict:
+    """DNS atual por adaptador (somente leitura)."""
+    if not IS_WINDOWS:
+        return {}
+    raw = powershell_json(
+        "Get-DnsClientServerAddress -AddressFamily IPv4 | "
+        "Select-Object InterfaceAlias,ServerAddresses | ConvertTo-Json")
+    return parse_dns_servers(raw)
+
+
+def build_dns_command(adapter: str, choice: str) -> str:
+    """Comando PowerShell do DNS escolhido (automático = DHCP)."""
+    safe = adapter.replace("'", "''")
+    server = DNS_CHOICES.get(choice)
+    if server is None:
+        return (f"Set-DnsClientServerAddress -InterfaceAlias '{safe}' "
+                "-ResetServerAddresses")
+    return (f"Set-DnsClientServerAddress -InterfaceAlias '{safe}' "
+            f"-ServerAddresses '{server}'")
+
+
+def set_dns(adapter: str, choice: str) -> str:
+    """Aplica o DNS escolhido salvando o anterior no backup (admin)."""
+    if choice not in DNS_CHOICES:
+        return f"Escolha de DNS desconhecida: {choice}"
+    if not IS_WINDOWS:
+        return "DNS só pode ser alterado no Windows."
+    backup = merge_backup(load_backup(),
+                          {"dns_anterior": dns_status()})
+    save_backup(backup)
+    out = run(["powershell", "-NoProfile", "-WindowStyle", "Hidden",
+               "-Command", build_dns_command(adapter, choice)],
+              timeout=30).strip()
+    log_event("DNS", f"{adapter} -> {choice}")
+    label = {"automatico": "automático (DHCP)", "cloudflare": "1.1.1.1",
+             "google": "8.8.8.8"}[choice]
+    return out or f"DNS de '{adapter}' agora é {label}. Anterior salvo no backup."
+
+
+# ---------------------------------------------------------------------------
+# Página Limpeza: SCAN -> categorias com checkbox -> LIMPAR.
+# Segurança: só áreas conhecidas de cache/temp; nunca documentos,
+# downloads ou área de trabalho; temporários só com mais de 24h;
+# arquivo em uso é ignorado e contado; sem "limpador de registro"
+# (placebo/perigoso — não entra). Prefetch: o Windows recria e limpar
+# NÃO acelera, só libera espaço (aviso honesto na categoria).
+# ---------------------------------------------------------------------------
+
+def _cleanup_definitions() -> list[dict]:
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    program_data = Path(os.environ.get("ProgramData", ""))
+    windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    system_drive = Path(os.environ.get("SystemDrive", "C:") + "\\")
+    temp_user = Path(os.environ.get("TEMP", ""))
+    return [
+        {"id": "temp_usuario", "titulo": "Temporários do usuário",
+         "descricao": "Arquivos temporários com mais de 24h (recentes "
+                      "ficam, podem estar em uso).",
+         "paths": [temp_user], "min_age_hours": 24, "admin": False},
+        {"id": "temp_windows", "titulo": "Temporários do Windows",
+         "descricao": "Pasta Temp do sistema, só itens com mais de 24h.",
+         "paths": [windir / "Temp"], "min_age_hours": 24, "admin": True},
+        {"id": "prefetch", "titulo": "Prefetch",
+         "descricao": "O Windows recria estes arquivos e limpar NÃO "
+                      "acelera o PC — só libera espaço.",
+         "paths": [windir / "Prefetch"], "patterns": ("*.pf",),
+         "min_age_hours": 0, "admin": True},
+        {"id": "shader_cache", "titulo": "Cache de shaders",
+         "descricao": "DirectX/NVIDIA/AMD. Reconstruído pelo jogo/driver; "
+                      "limpar pode resolver stutter após trocar de driver "
+                      "(a primeira abertura recompila).",
+         "paths": [local / "D3DSCache", local / "NVIDIA" / "DXCache",
+                   local / "NVIDIA" / "GLCache",
+                   program_data / "NVIDIA Corporation" / "NV_Cache",
+                   local / "AMD" / "DxCache", local / "AMD" / "GLCache"],
+         "min_age_hours": 0, "admin": False},
+        {"id": "miniaturas", "titulo": "Cache de miniaturas",
+         "descricao": "Miniaturas do Explorer; o Windows recria ao "
+                      "abrir as pastas.",
+         "paths": [local / "Microsoft" / "Windows" / "Explorer"],
+         "patterns": ("thumbcache_*.db", "iconcache_*.db"),
+         "min_age_hours": 0, "admin": False},
+        {"id": "logs", "titulo": "Logs antigos do Windows",
+         "descricao": "Logs de instalação/serviços acumulados.",
+         "paths": [windir / "Logs", windir / "Panther"],
+         "min_age_hours": 24 * 7, "admin": True},
+        {"id": "dumps", "titulo": "Relatórios de erro e dumps",
+         "descricao": "Dumps de travamento e relatórios do Windows "
+                      "Error Reporting.",
+         "paths": [local / "CrashDumps", windir / "Minidump",
+                   program_data / "Microsoft" / "Windows" / "WER"],
+         "min_age_hours": 0, "admin": False},
+        {"id": "windows_update", "titulo": "Cache do Windows Update",
+         "descricao": "Downloads de atualizações já instaladas. O "
+                      "Windows pode baixar de novo se desinstalar algo.",
+         "paths": [windir / "SoftwareDistribution" / "Download"],
+         "min_age_hours": 0, "admin": True},
+        {"id": "lixeira", "titulo": "Lixeira",
+         "descricao": "Esvazia a lixeira. Sem volta.",
+         "paths": [system_drive / "$Recycle.Bin"],
+         "min_age_hours": 0, "admin": False},
+        {"id": "pastas_vazias", "titulo": "Pastas vazias (áreas de temp)",
+         "descricao": "Só pastas vazias dentro das áreas temporárias "
+                      "escaneadas — nada fora delas.",
+         "paths": [temp_user, windir / "Temp"], "empty_dirs_only": True,
+         "min_age_hours": 24, "admin": False},
+    ]
+
+
+def _category_files(category: dict, now: float) -> tuple[list[Path], int]:
+    """Arquivos elegíveis da categoria + quantos recentes foram pulados."""
+    cutoff = now - category.get("min_age_hours", 0) * 3600
+    patterns = category.get("patterns")
+    files: list[Path] = []
+    skipped_recent = 0
+    for base in category["paths"]:
+        if not str(base) or not base.exists():
+            continue
+        try:
+            candidates = (list(base.rglob("*")) if not patterns else
+                          [f for pat in patterns for f in base.glob(pat)])
+        except OSError:
+            continue
+        for item in candidates:
+            try:
+                if not item.is_file():
+                    continue
+                if item.stat().st_mtime > cutoff:
+                    skipped_recent += 1
+                    continue
+                files.append(item)
+            except OSError:
+                continue
+    return files, skipped_recent
+
+
+def _empty_dirs(category: dict, now: float) -> list[Path]:
+    cutoff = now - category.get("min_age_hours", 0) * 3600
+    result: list[Path] = []
+    for base in category["paths"]:
+        if not str(base) or not base.exists():
+            continue
+        try:
+            dirs = sorted((d for d in base.rglob("*") if d.is_dir()),
+                          key=lambda d: len(d.parts), reverse=True)
+        except OSError:
+            continue
+        for folder in dirs:
+            try:
+                if not any(folder.iterdir()) and \
+                        folder.stat().st_mtime <= cutoff:
+                    result.append(folder)
+            except OSError:
+                continue
+    return result
+
+
+def is_admin() -> bool:
+    """True se o processo roda elevado (Windows)."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def cleanup_scan(roots: dict[str, Path] | None = None,
+                 now: float | None = None) -> list[dict]:
+    """SCAN da página Limpeza: por categoria, arquivos e tamanho."""
+    reference = now if now is not None else time.time()
+    result = []
+    for category in _cleanup_definitions():
+        if roots and category["id"] in roots:
+            category = {**category, "paths": [roots[category["id"]]]}
+        if category.get("empty_dirs_only"):
+            dirs = _empty_dirs(category, reference)
+            result.append({**category, "arquivos": len(dirs), "bytes": 0,
+                           "mb": 0.0, "recentes_pulados": 0})
+            continue
+        files, skipped = _category_files(category, reference)
+        size = 0
+        for item in files:
+            try:
+                size += item.stat().st_size
+            except OSError:
+                continue
+        result.append({**category, "arquivos": len(files), "bytes": size,
+                       "mb": round(size / (1024 * 1024), 1),
+                       "recentes_pulados": skipped})
+    return result
+
+
+def cleanup_run(category_ids: set[str],
+                roots: dict[str, Path] | None = None,
+                now: float | None = None,
+                progress=None) -> dict:
+    """LIMPAR: apaga só o marcado; em uso/recente é ignorado e contado."""
+    reference = now if now is not None else time.time()
+    freed = removed = ignored = 0
+    categories = [c for c in _cleanup_definitions()
+                  if c["id"] in category_ids]
+    for index, category in enumerate(categories):
+        if roots and category["id"] in roots:
+            category = {**category, "paths": [roots[category["id"]]]}
+        if progress:
+            progress(index, len(categories), category["titulo"])
+        if category.get("empty_dirs_only"):
+            for folder in _empty_dirs(category, reference):
+                try:
+                    folder.rmdir()
+                    removed += 1
+                except OSError:
+                    ignored += 1
+            continue
+        files, skipped_recent = _category_files(category, reference)
+        ignored += skipped_recent
+        for item in files:
+            try:
+                size = item.stat().st_size
+                item.unlink()
+                freed += size
+                removed += 1
+            except OSError:
+                ignored += 1  # em uso / sem permissão: pula sem drama
+    report = {"bytes_liberados": freed,
+              "mb_liberados": round(freed / (1024 * 1024), 1),
+              "arquivos": removed, "ignorados": ignored,
+              "categorias": sorted(category_ids)}
+    log_event("LIMPEZA", f"categorias={report['categorias']} "
+                         f"arquivos={removed} mb={report['mb_liberados']} "
+                         f"ignorados={ignored}")
+    return report
+
+
+def format_cleanup_scan(scan: list[dict]) -> str:
+    """Relatório do SCAN (CLI --limpeza-scan)."""
+    lines = ["Limpeza — resultado da análise (nada foi apagado ainda)"]
+    total_mb = 0.0
+    for category in scan:
+        total_mb += category["mb"]
+        admin = " [admin]" if category.get("admin") else ""
+        lines.append(f"- {category['titulo']}{admin}: "
+                     f"{category['arquivos']} arquivo(s), "
+                     f"{category['mb']:.1f} MB")
+    lines.append(f"Total analisado: {total_mb:.1f} MB")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Perfil League of Legends: só arquivos de configuração oficiais do jogo
+# (com backup .bak; sem tocar em processo, sem overlay)
+# ---------------------------------------------------------------------------
+
+LOL_CANDIDATE_DIRS = (
+    r"C:\Riot Games\League of Legends",
+    r"D:\Riot Games\League of Legends",
+    r"C:\Program Files\Riot Games\League of Legends",
+)
+
+# id -> (arquivo, chave, valor ligado, valor desligado, título, descrição)
+LOL_SETTINGS = {
+    "lol_low_spec": ("LeagueClientSettings.yaml", "LowSpecMode",
+                     "true", "false",
+                     "Modo de baixo desempenho do cliente",
+                     "Cliente mais leve (LowSpecMode), libera CPU/RAM "
+                     "para a partida."),
+    "lol_close_client": ("LeagueClientSettings.yaml",
+                         "CloseClientDuringGame", "true", "false",
+                         "Fechar o cliente durante a partida",
+                         "O cliente fecha ao entrar no jogo e reabre "
+                         "depois (menos uso em fundo)."),
+    "lol_vsync_off": ("game.cfg", "WaitForVSync", "0", "1",
+                      "V-Sync desligado no jogo",
+                      "Menos latência de entrada; pode aparecer "
+                      "tearing em alguns monitores."),
+    "lol_shadows_low": ("game.cfg", "ShadowQuality", "0", "2",
+                        "Sombras no mínimo",
+                        "Sombras são das opções que mais pesam em "
+                        "PC fraco."),
+}
+
+
+def detect_lol_install(candidates: Any = None) -> Path | None:
+    """Pasta do League of Legends se existir (Config/game.cfg)."""
+    for raw in (candidates or LOL_CANDIDATE_DIRS):
+        path = Path(raw)
+        if (path / "Config" / "game.cfg").exists() or \
+                (path / "LeagueClient.exe").exists():
+            return path
+    return None
+
+
+def parse_config_value(text: str, key: str) -> str | None:
+    """Valor de `chave=valor` (game.cfg) ou `chave: valor` (yaml)."""
+    match = re.search(rf"(?im)^\s*{re.escape(key)}\s*[=:]\s*(\S+)\s*$",
+                      text or "")
+    return match.group(1) if match else None
+
+
+def set_config_value(text: str, key: str, value: str) -> str | None:
+    """Substitui o valor da chave preservando o formato; None se ausente."""
+    pattern = re.compile(rf"(?im)^(\s*{re.escape(key)}\s*[=:]\s*)\S+(\s*)$")
+    if not pattern.search(text or ""):
+        return None
+    return pattern.sub(rf"\g<1>{value}\g<2>", text, count=1)
+
+
+def lol_setting_state(install: Path | None, setting_id: str) -> bool | None:
+    """Estado de um ajuste do LoL; None = chave/arquivo não reconhecido."""
+    if install is None or setting_id not in LOL_SETTINGS:
+        return None
+    filename, key, on_value, _off, _t, _d = LOL_SETTINGS[setting_id]
+    config = install / "Config" / filename
+    try:
+        current = parse_config_value(config.read_text(
+            encoding="utf-8", errors="ignore"), key)
+    except OSError:
+        return None
+    if current is None:
+        return None
+    return current.lower() == on_value.lower()
+
+
+def set_lol_setting(install: Path, setting_id: str, enabled: bool) -> str:
+    """Edita a config oficial do LoL com backup .bak (uma vez)."""
+    filename, key, on_value, off_value, title, _d = LOL_SETTINGS[setting_id]
+    config = install / "Config" / filename
+    try:
+        text = config.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+        return f"Não consegui ler {config}: {exc}"
+    updated = set_config_value(text, key, on_value if enabled else off_value)
+    if updated is None:
+        return (f"Chave {key} não encontrada em {filename} — formato não "
+                "reconhecido, nada foi editado.")
+    backup = config.with_suffix(config.suffix + ".bak")
+    if not backup.exists():
+        backup.write_text(text, encoding="utf-8")
+    config.write_text(updated, encoding="utf-8")
+    log_event("LOL_ON" if enabled else "LOL_OFF", f"{setting_id} ({key})")
+    return (f"{'Ligado' if enabled else 'Desligado'}: {title}. "
+            f"Backup em {backup.name}; vale na próxima abertura do cliente.")
 
 
 def set_tweak(tweak_id: str, enabled: bool) -> list[str]:
@@ -2385,9 +3818,9 @@ def license_label(status: dict) -> str:
 
 def visible_pages(status: dict) -> list[str]:
     """Páginas da sidebar: Administrador só para key admin."""
-    pages = ["Visão geral", "Benchmark", "Windows", "Registro",
-             "Mouse", "Jogos",
-             "Rede", "Input Lag"]
+    pages = ["Visão geral", "Benchmark", "Windows", "Inicialização",
+             "Limpeza", "Registro", "Mouse", "Jogos",
+             "Rede", "BIOS", "Input Lag"]
     if status.get("ativa") and status.get("tipo") == "admin":
         pages.append("Administrador")
     return pages
@@ -2775,6 +4208,17 @@ def _draw_nav_icon(canvas, name: str, cx: int, cy: int, color: str) -> None:
             canvas.create_rectangle(cx + dx - 3, cy + dy - 3,
                                     cx + dx + 3, cy + dy + 3,
                                     outline=color, width=w)
+    elif name == "Inicialização":  # foguete/power
+        canvas.create_arc(cx - 6, cy - 6, cx + 6, cy + 6, start=140,
+                          extent=260, style="arc", outline=color, width=w)
+        canvas.create_line(cx, cy - 8, cx, cy - 1, fill=color, width=w,
+                           capstyle="round")
+    elif name == "Limpeza":  # vassoura/escudo simples: círculo + check
+        canvas.create_oval(cx - 8, cy - 8, cx + 8, cy + 8,
+                           outline=color, width=w)
+        canvas.create_line(cx - 4, cy, cx - 1, cy + 3, cx + 4, cy - 3,
+                           fill=color, width=w, capstyle="round",
+                           joinstyle="round")
     elif name == "Registro":  # sliders
         for dy, knob in ((-5, -2), (0, 3), (5, -4)):
             canvas.create_line(cx - 7, cy + dy, cx + 7, cy + dy,
@@ -2805,6 +4249,14 @@ def _draw_nav_icon(canvas, name: str, cx: int, cy: int, color: str) -> None:
                               outline=color, width=w)
         canvas.create_oval(cx - 1.5, cy + 5, cx + 1.5, cy + 8,
                            fill=color, outline="")
+    elif name == "BIOS":  # placa com chip
+        _round_rect(canvas, cx - 8, cy - 8, cx + 8, cy + 8, 3,
+                    outline=color, width=w)
+        _round_rect(canvas, cx - 3.5, cy - 3.5, cx + 3.5, cy + 3.5, 1,
+                    outline=color, width=w)
+        for d in (-5, 0, 5):
+            canvas.create_line(cx + d, cy - 8, cx + d, cy - 5,
+                               fill=color, width=w, capstyle="round")
     elif name == "Input Lag":  # relógio/gauge
         canvas.create_oval(cx - 7, cy - 7, cx + 7, cy + 7,
                            outline=color, width=w)
@@ -2819,6 +4271,84 @@ def _draw_nav_icon(canvas, name: str, cx: int, cy: int, color: str) -> None:
                     outline=color, width=w)
         canvas.create_oval(cx - 1.5, cy, cx + 1.5, cy + 3,
                            fill=color, outline="")
+    else:
+        canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3,
+                           fill=color, outline="")
+
+
+def _draw_hw_icon(canvas, kind: str, cx: int, cy: int, color: str) -> None:
+    """Ícones de linha do dashboard, mesmo traço da sidebar."""
+    w = 2
+    if kind == "cpu":  # chip com pinos
+        _round_rect(canvas, cx - 6, cy - 6, cx + 6, cy + 6, 3,
+                    outline=color, width=w)
+        _round_rect(canvas, cx - 2.5, cy - 2.5, cx + 2.5, cy + 2.5, 1,
+                    outline=color, width=1)
+        for d in (-4, 0, 4):
+            canvas.create_line(cx + d, cy - 9, cx + d, cy - 6,
+                               fill=color, width=w, capstyle="round")
+            canvas.create_line(cx + d, cy + 6, cx + d, cy + 9,
+                               fill=color, width=w, capstyle="round")
+            canvas.create_line(cx - 9, cy + d, cx - 6, cy + d,
+                               fill=color, width=w, capstyle="round")
+            canvas.create_line(cx + 6, cy + d, cx + 9, cy + d,
+                               fill=color, width=w, capstyle="round")
+    elif kind == "gpu":  # placa com ventoinha
+        _round_rect(canvas, cx - 9, cy - 6, cx + 9, cy + 6, 3,
+                    outline=color, width=w)
+        canvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4,
+                           outline=color, width=w)
+        canvas.create_oval(cx - 1, cy - 1, cx + 1, cy + 1,
+                           fill=color, outline="")
+        canvas.create_line(cx + 6, cy - 3, cx + 6, cy + 3,
+                           fill=color, width=w, capstyle="round")
+    elif kind == "memoria":  # pente de RAM
+        _round_rect(canvas, cx - 9, cy - 5, cx + 9, cy + 3, 2,
+                    outline=color, width=w)
+        for d in (-6, -2, 2, 6):
+            canvas.create_line(cx + d, cy - 2, cx + d, cy + 1,
+                               fill=color, width=w, capstyle="round")
+            canvas.create_line(cx + d, cy + 3, cx + d, cy + 7,
+                               fill=color, width=w, capstyle="round")
+    elif kind == "disco":  # SSD/disco
+        _round_rect(canvas, cx - 7, cy - 9, cx + 7, cy + 9, 3,
+                    outline=color, width=w)
+        canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3,
+                           outline=color, width=w)
+        canvas.create_oval(cx - 1, cy - 1, cx + 1, cy + 1,
+                           fill=color, outline="")
+        canvas.create_line(cx - 4, cy + 6, cx + 4, cy + 6,
+                           fill=color, width=w, capstyle="round")
+    elif kind == "sistema":  # janela
+        _round_rect(canvas, cx - 8, cy - 7, cx + 8, cy + 7, 3,
+                    outline=color, width=w)
+        canvas.create_line(cx - 8, cy - 3, cx + 8, cy - 3,
+                           fill=color, width=w)
+        for d in (-5, -1):
+            canvas.create_oval(cx + d - 1, cy - 6, cx + d + 1, cy - 4,
+                               fill=color, outline="")
+    elif kind == "placa_mae":  # placa com trilhas
+        _round_rect(canvas, cx - 8, cy - 8, cx + 8, cy + 8, 3,
+                    outline=color, width=w)
+        _round_rect(canvas, cx - 5, cy - 5, cx + 1, cy + 1, 2,
+                    outline=color, width=1)
+        for x, y in ((5, -5), (5, 0), (5, 5), (-5, 5), (0, 5)):
+            canvas.create_oval(cx + x - 1.5, cy + y - 1.5,
+                               cx + x + 1.5, cy + y + 1.5,
+                               fill=color, outline="")
+    elif kind == "monitor":
+        _round_rect(canvas, cx - 9, cy - 7, cx + 9, cy + 4, 3,
+                    outline=color, width=w)
+        canvas.create_line(cx, cy + 4, cx, cy + 7,
+                           fill=color, width=w, capstyle="round")
+        canvas.create_line(cx - 5, cy + 8, cx + 5, cy + 8,
+                           fill=color, width=w, capstyle="round")
+    elif kind == "rede":  # globo
+        canvas.create_oval(cx - 8, cy - 8, cx + 8, cy + 8,
+                           outline=color, width=w)
+        canvas.create_oval(cx - 3.5, cy - 8, cx + 3.5, cy + 8,
+                           outline=color, width=1)
+        canvas.create_line(cx - 8, cy, cx + 8, cy, fill=color, width=1)
     else:
         canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3,
                            fill=color, outline="")
@@ -3168,8 +4698,8 @@ def open_discord_invite() -> tuple[str, str]:
 
 # --- UX de abertura: janela compacta, loading e switch de tema ---
 
-ACTIVATION_WINDOW_SIZE = (420, 470)
-SPLASH_WINDOW_SIZE = (420, 320)
+ACTIVATION_WINDOW_SIZE = (420, 545)
+SPLASH_WINDOW_SIZE = (420, 404)
 ACTIVATION_LOADING_STEPS = ("Validando key...", "Ativando...",
                             "Carregando GS Boost...")
 SPLASH_LOADING_STEPS = ("Lendo licença...", "Carregando preferências...",
@@ -3557,26 +5087,33 @@ def _theme_switch(parent, theme_name: str, pal: dict, on_toggle,
 
 
 class _LoadingIndicator:
-    """Spinner neon + barra indeterminada + texto de etapa."""
+    """Spinner neon suave + barra com gradiente/brilho + etapa.
+
+    Movimento com easing (velocidade senoidal, sem saltos), arco com
+    gradiente accent->accent2 e pontas arredondadas, barra pill com
+    segmento em gradiente e brilho superior. Mesmo visual na splash e
+    no loading da ativação, dark e white.
+    """
 
     def __init__(self, parent, pal: dict, bg: str):
         import tkinter as tk
 
         self.pal, self.bg = pal, bg
         self.frame = tk.Frame(parent, bg=bg)
-        self.canvas = tk.Canvas(self.frame, width=44, height=44, bg=bg,
+        self.canvas = tk.Canvas(self.frame, width=56, height=56, bg=bg,
                                 highlightthickness=0)
         self.canvas.pack()
-        self.bar = tk.Canvas(self.frame, width=260, height=8, bg=bg,
+        self.bar = tk.Canvas(self.frame, width=280, height=12, bg=bg,
                              highlightthickness=0)
-        self.bar.pack(pady=(8, 6))
+        self.bar.pack(pady=(12, 8))
         self.label = tk.Label(self.frame, text="", font=("Segoe UI", 10),
                               fg=pal["MUTED"], bg=bg)
         self.label.pack()
-        self.angle = 0
-        self.offset = 0
+        self.phase = 0.0        # fase do easing (0..2π)
+        self.angle = 90.0
         self.running = False
         self._after_id = None
+        self._fade_id = None
 
     def pack(self, **kw) -> None:
         self.frame.pack(**kw)
@@ -3585,43 +5122,120 @@ class _LoadingIndicator:
         self.frame.pack_forget()
 
     def set_text(self, text: str) -> None:
-        self.label.config(text=text)
+        """Troca a etapa com fade suave (some e volta)."""
+        if self.label.cget("text") == text:
+            return
+        if self._fade_id is not None:
+            try:
+                self.label.after_cancel(self._fade_id)
+            except Exception:
+                pass
+
+        def fade(step: int = 0) -> None:
+            if step <= 4:
+                self.label.config(fg=_blend_hex(self.pal["MUTED"],
+                                                self.bg, step / 4))
+                self._fade_id = self.label.after(28, fade, step + 1)
+            elif step == 5:
+                self.label.config(text=text)
+                self._fade_id = self.label.after(28, fade, step + 1)
+            elif step <= 9:
+                self.label.config(fg=_blend_hex(
+                    self.pal["MUTED"], self.bg, 1 - (step - 5) / 4))
+                self._fade_id = self.label.after(28, fade, step + 1)
+            else:
+                self.label.config(fg=self.pal["MUTED"])
+                self._fade_id = None
+
+        fade()
 
     def start(self, text: str = "") -> None:
-        self.set_text(text)
+        self.label.config(text=text, fg=self.pal["MUTED"])
         if not self.running:
             self.running = True
             self._tick()
 
     def stop(self) -> None:
         self.running = False
-        if self._after_id is not None:
-            try:
-                self.canvas.after_cancel(self._after_id)
-            except Exception:
-                pass
-            self._after_id = None
+        for after_id in (self._after_id, self._fade_id):
+            if after_id is not None:
+                try:
+                    self.canvas.after_cancel(after_id)
+                except Exception:
+                    pass
+        self._after_id = self._fade_id = None
+
+    def _draw_spinner(self) -> None:
+        import math
+
+        pal = self.pal
+        c = self.canvas
+        c.delete("all")
+        # trilho fino + brilho externo discreto
+        c.create_oval(8, 8, 48, 48, outline=_blend_hex(pal["OFF"], self.bg,
+                                                        0.35), width=5)
+        # arco em gradiente: fatias accent -> accent2 com alpha visual
+        extent = 130
+        slices = 26
+        for i in range(slices):
+            frac = i / slices
+            color = _blend_hex(pal["ACCENT2"], pal["ACCENT"], frac)
+            color = _blend_hex(color, self.bg, (1 - frac) * 0.55)
+            c.create_arc(8, 8, 48, 48,
+                         start=self.angle + extent * frac,
+                         extent=extent / slices + 2, style="arc",
+                         outline=color, width=5)
+        # ponta arredondada (cabeça do arco)
+        head = math.radians(self.angle + extent)
+        hx, hy = 28 + 20 * math.cos(head), 28 - 20 * math.sin(head)
+        c.create_oval(hx - 3.5, hy - 3.5, hx + 3.5, hy + 3.5,
+                      fill=pal["ACCENT"], outline="")
+
+    def _draw_bar(self) -> None:
+        import math
+
+        pal = self.pal
+        bar = self.bar
+        bar.delete("all")
+        width, height = 280, 12
+        # trilho pill com sombra interna discreta
+        _round_rect(bar, 1, 2, width - 1, height - 1, 5,
+                    fill=pal["OFF"], outline="")
+        _round_rect(bar, 1, 1, width - 1, height - 4, 5,
+                    fill=_blend_hex(pal["OFF"], self.bg, 0.35), outline="")
+        # segmento com easing senoidal (vai e volta sem salto)
+        travel = width - 96
+        center = 48 + travel * (0.5 - 0.5 * math.cos(self.phase))
+        x1, x2 = center - 48, center + 48
+        slices = 24
+        for i in range(slices):
+            frac = i / slices
+            sx1 = x1 + (x2 - x1) * frac
+            sx2 = x1 + (x2 - x1) * (frac + 1 / slices) + 1
+            # gradiente com bordas suaves (fade nas pontas)
+            edge = min(1.0, min(frac, 1 - frac) * 4)
+            color = _blend_hex(pal["ACCENT"], pal["ACCENT2"], frac)
+            color = _blend_hex(color, pal["OFF"], (1 - edge) * 0.8)
+            bar.create_rectangle(sx1, 2, sx2, height - 2, fill=color,
+                                 outline="")
+        # brilho superior do segmento
+        _round_rect(bar, x1 + 6, 2, x2 - 6, 5, 2,
+                    fill=_blend_hex(pal["ACCENT"], "#ffffff", 0.35),
+                    outline="")
 
     def _tick(self) -> None:
+        import math
+
         if not self.running:
             return
-        pal = self.pal
-        self.canvas.delete("all")
-        self.canvas.create_arc(5, 5, 39, 39, start=self.angle, extent=270,
-                               style="arc", outline=pal["OFF"], width=5)
-        self.canvas.create_arc(5, 5, 39, 39, start=self.angle, extent=110,
-                               style="arc", outline=pal["ACCENT"], width=5)
-        self.angle = (self.angle - 14) % 360
-        self.bar.delete("all")
-        _round_rect(self.bar, 1, 1, 259, 7, 3, fill=pal["OFF"], outline="")
-        x = -70 + (self.offset % 330)
-        x1, x2 = max(1, x), min(259, x + 70)
-        if x2 > x1 + 4:
-            _round_rect(self.bar, x1, 1, x2, 7, 3, fill=pal["ACCENT"],
-                        outline="")
-        self.offset += 9
+        # velocidade com easing: acelera e desacelera suavemente
+        self.phase += 0.055
+        self.angle = (self.angle - (7 + 7 * (0.5 + 0.5 *
+                                              math.sin(self.phase)))) % 360
+        self._draw_spinner()
+        self._draw_bar()
         try:
-            self._after_id = self.canvas.after(30, self._tick)
+            self._after_id = self.canvas.after(28, self._tick)
         except Exception:
             self.running = False
 
@@ -3645,22 +5259,37 @@ def _compact_root(theme_name: str, title: str,
 
 
 def _logo_block(parent, pal: dict, bg: str, subtitle: str) -> None:
+    """Logo GS com anel neon e brilho discreto (splash/ativação)."""
     import tkinter as tk
 
-    logo = tk.Canvas(parent, width=88, height=88, bg=bg,
+    logo = tk.Canvas(parent, width=116, height=116, bg=bg,
                      highlightthickness=0)
-    logo.pack(pady=(16, 4))
-    # brilho discreto + caixa arredondada com borda accent suave
-    _round_rect(logo, 10, 10, 78, 78, 20,
-                fill=_blend_hex(pal["ACCENT"], bg, 0.82), outline="")
-    _round_rect(logo, 8, 6, 80, 78, 20, fill="#0a0a0c",
-                outline=_blend_hex(pal["ACCENT"], bg, 0.35), width=1)
-    logo.create_text(44, 44, text="GS", font=("Segoe UI", 29, "bold"),
+    logo.pack(pady=(14, 2))
+    cx = cy = 58
+    # vinheta/brilho: anéis concêntricos cada vez mais suaves
+    for radius, frac in ((56, 0.94), (50, 0.90), (45, 0.84)):
+        logo.create_oval(cx - radius, cy - radius, cx + radius,
+                         cy + radius,
+                         fill=_blend_hex(pal["ACCENT"], bg, frac),
+                         outline="")
+    # anel neon fino em volta da caixa
+    logo.create_oval(cx - 41, cy - 41, cx + 41, cy + 41, outline="",
+                     fill=_blend_hex(pal["ACCENT"], bg, 0.55))
+    _round_rect(logo, cx - 38, cy - 38, cx + 38, cy + 38, 22,
+                fill="#0a0a0c",
+                outline=_blend_hex(pal["ACCENT"], bg, 0.25), width=1)
+    # brilho superior da caixa + GS com sombra neon
+    _round_rect(logo, cx - 30, cy - 34, cx + 30, cy - 12, 12,
+                fill=_blend_hex("#0a0a0c", "#ffffff", 0.07), outline="")
+    logo.create_text(cx + 1, cy + 2, text="GS",
+                     font=("Segoe UI", 30, "bold"),
+                     fill=_blend_hex(pal["ACCENT"], "#000000", 0.55))
+    logo.create_text(cx, cy, text="GS", font=("Segoe UI", 30, "bold"),
                      fill=pal["ACCENT"])
     tk.Label(parent, text=APP_NAME.upper(),
-             font=("Segoe UI", 17, "bold"), fg=pal["FG"], bg=bg).pack()
+             font=("Segoe UI", 18, "bold"), fg=pal["FG"], bg=bg).pack()
     tk.Label(parent, text=subtitle, font=("Segoe UI", 9),
-             fg=pal["MUTED"], bg=bg).pack(pady=(2, 0))
+             fg=pal["MUTED"], bg=bg).pack(pady=(3, 0))
 
 
 def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
@@ -4157,6 +5786,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
         scrollbar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
         inner = tk.Frame(canvas, bg=BG)
+        pages[name] = inner  # quem usa pages[name] cai no conteúdo rolável
         window = canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(
             scrollregion=canvas.bbox("all")))
@@ -4214,6 +5844,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
     # ---- toggle switch animado (design system v0.5.2) ----
     class Toggle:
         W, H = 46, 26
+        enabled = True
 
         def __init__(self, parent: tk.Canvas, x: int, y: int,
                      initial: bool, on_change) -> None:
@@ -4277,7 +5908,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 self.draw()
 
         def _click(self, _event=None) -> None:
-            if self.busy:
+            if self.busy or not self.enabled:
                 return
             new_value = not self.state
             self.set_state(new_value)
@@ -4366,6 +5997,46 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
         card.bind("<Configure>", place_toggle, add="+")
 
+    def switch_card(frame: tk.Frame, title: str, description: str,
+                    chips: list, initial: bool | None, on_change,
+                    key: str) -> None:
+        """Card com toggle para ajustes fora do sistema de tweaks.
+
+        initial=None = não detectável ("?"): toggle desabilitado.
+        """
+        card = rounded_card(frame, height=90)
+        instance: dict[str, Any] = {}
+
+        def change(enabled: bool) -> bool:
+            message = on_change(enabled)
+            if message:
+                page_message(key, message)
+            card._card_active = enabled  # type: ignore[attr-defined]
+            card._draw_card()  # type: ignore[attr-defined]
+            _card_content(card, title, description, chips)
+            if "toggle" in instance:
+                instance["toggle"].draw()
+            refresh_admin_log()
+            return True
+
+        def place(_event=None) -> None:
+            _card_content(card, title, description, chips)
+            if "toggle" in instance:
+                t = instance["toggle"]
+                t.x = max(300, card.winfo_width() - 78)
+                t.draw()
+            else:
+                card._card_active = bool(initial)  # type: ignore[attr-defined]
+                card._draw_card()  # type: ignore[attr-defined]
+                _card_content(card, title, description, chips)
+                toggle = Toggle(card, max(300, card.winfo_width() - 78),
+                                30, bool(initial), change)
+                if initial is None:
+                    toggle.enabled = False
+                instance["toggle"] = toggle
+
+        card.bind("<Configure>", place, add="+")
+
     def power_card(frame: tk.Frame, key: str,
                    description: str | None = None) -> None:
         card = rounded_card(frame, height=90)
@@ -4414,7 +6085,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
         card.bind("<Configure>", place_power, add="+")
 
     def category_page(name: str, key: str, intro: str | None = None) -> list[str]:
-        frame = make_page(name)
+        frame = scrollable_page(name)
         tk.Label(frame, text=name, font=("Segoe UI", 16, "bold"),
                  fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
         if intro:
@@ -4500,9 +6171,154 @@ def _launch_gui_once(theme_name: str) -> str | None:
     rounded_box(frame, max_perf_result["mensagem"],
                 fg=OK if max_perf_result.get("ativo") else pal["WARN"],
                 bold=True)
-    info_label = tk.Label(frame, text="", font=("Segoe UI", 10), fg=FG, bg=BG,
-                          justify="left")
-    info_label.pack(anchor="w", padx=10, pady=4)
+    # ---- dashboard de hardware: uso ao vivo + grade de cards ----
+    tone_colors = {"ok": OK, "warn": pal["WARN"], "accent": ACCENT,
+                   "muted": MUTED}
+    usage_state: dict[str, Any] = {"usage": {}, "inflight": False,
+                                   "started": False}
+    usage_row = tk.Frame(frame, bg=BG)
+    usage_row.pack(fill="x", padx=2, pady=(2, 0))
+    hw_grid = tk.Frame(frame, bg=BG)
+    hw_grid.pack(fill="x", padx=2, pady=(0, 2))
+    for col in range(4):
+        usage_row.columnconfigure(col, weight=1, uniform="usage")
+        hw_grid.columnconfigure(col, weight=1, uniform="hw")
+
+    def _dash_card(parent, row: int, col: int, height: int):
+        canvas = tk.Canvas(parent, height=height, bg=BG,
+                           highlightthickness=0)
+        canvas.grid(row=row, column=col, sticky="ew", padx=4, pady=4)
+        return canvas
+
+    def _card_bg(canvas, w: int, h: int) -> None:
+        _round_rect(canvas, 2, 3, w - 1, h - 1, RADIUS["lg"],
+                    fill=pal["SHADOW"], outline="")
+        _round_rect(canvas, 1, 1, w - 2, h - 3, RADIUS["lg"],
+                    fill=CARD, outline=pal["BORDER"], width=1)
+
+    def draw_usage_card(canvas, card: dict) -> None:
+        canvas.delete("all")
+        w, h = canvas.winfo_width(), 80
+        if w < 90:
+            return
+        _card_bg(canvas, w, h)
+        tone = usage_tone(card["pct"])
+        color = tone_colors[tone]
+        _round_rect(canvas, 12, 12, 40, 40, 8,
+                    fill=_blend_hex(CARD, color, 0.16), outline="")
+        _draw_hw_icon(canvas, card["id"], 26, 26, color)
+        canvas.create_text(48, 26, anchor="w",
+                           text=card["titulo"].upper(), fill=MUTED,
+                           font=("Segoe UI", 8, "bold"))
+        canvas.create_text(w - 14, 26, anchor="e",
+                           text=format_pct(card["pct"]), fill=FG,
+                           font=("Segoe UI", 15, "bold"))
+        if card["detalhe"]:
+            canvas.create_text(14, 50, anchor="w",
+                               text=truncate_text(card["detalhe"],
+                                                  max(10, (w - 28) // 6)),
+                               fill=MUTED, font=("Segoe UI", 8))
+        bar_y = h - 16
+        _round_rect(canvas, 14, bar_y, w - 14, bar_y + 6, 3,
+                    fill=OFF, outline="")
+        if card["pct"]:
+            fill_w = max(10, int((w - 28)
+                                 * min(100.0, card["pct"]) / 100))
+            _round_rect(canvas, 14, bar_y, 14 + fill_w, bar_y + 6, 3,
+                        fill=color, outline="")
+
+    usage_canvases = [_dash_card(usage_row, 0, col, 80) for col in range(4)]
+
+    def render_usage() -> None:
+        for canvas, card in zip(usage_canvases,
+                                usage_cards(usage_state["usage"])):
+            draw_usage_card(canvas, card)
+
+    for canvas in usage_canvases:
+        canvas.bind("<Configure>", lambda _e: render_usage())
+
+    hw_state: dict[str, Any] = {"cards": hardware_cards({})}
+    tooltip: dict[str, Any] = {"win": None}
+
+    def draw_hw_card(canvas, card: dict) -> None:
+        canvas.delete("all")
+        w, h = canvas.winfo_width(), 106
+        if w < 90:
+            return
+        _card_bg(canvas, w, h)
+        _round_rect(canvas, 12, 12, 38, 38, 8,
+                    fill=_blend_hex(CARD, ACCENT, 0.14), outline="")
+        _draw_hw_icon(canvas, card["id"], 25, 25, ACCENT)
+        canvas.create_text(46, 25, anchor="w",
+                           text=card["titulo"].upper(), fill=MUTED,
+                           font=("Segoe UI", 8, "bold"))
+        max_chars = max(8, (w - 28) // 7)
+        canvas.create_text(14, 54, anchor="w",
+                           text=truncate_text(card["valor"], max_chars),
+                           fill=FG, font=("Segoe UI", 10, "bold"))
+        if card["detalhe"]:
+            canvas.create_text(14, 70, anchor="w",
+                               text=truncate_text(card["detalhe"],
+                                                  max(10, (w - 28) // 6)),
+                               fill=MUTED, font=("Segoe UI", 8))
+        chip_x = 14
+        for text, tone in card["chips"]:
+            if chip_x > w - 60:
+                break
+            chip_x += _chip(canvas, chip_x, h - 28, text, pal,
+                            tone=tone) + 6
+
+    hw_canvases = [_dash_card(hw_grid, row, col, 106)
+                   for row in range(2) for col in range(4)]
+
+    def render_hw() -> None:
+        for canvas, card in zip(hw_canvases, hw_state["cards"]):
+            draw_hw_card(canvas, card)
+
+    def _hide_tooltip(_event=None) -> None:
+        if tooltip["win"] is not None:
+            tooltip["win"].destroy()
+            tooltip["win"] = None
+
+    def _show_tooltip(event, card: dict) -> None:
+        _hide_tooltip()
+        full = card["valor"]
+        if card["detalhe"]:
+            full += f" · {card['detalhe']}"
+        if len(full) < 26:
+            return
+        win = tk.Toplevel(root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        tk.Label(win, text=full, font=("Segoe UI", 9), fg=FG, bg=CARD,
+                 padx=10, pady=6, highlightthickness=1,
+                 highlightbackground=pal["BORDER_STRONG"]).pack()
+        win.geometry(f"+{event.x_root + 12}+{event.y_root + 14}")
+        tooltip["win"] = win
+
+    for index, canvas in enumerate(hw_canvases):
+        canvas.bind("<Configure>", lambda _e: render_hw())
+        canvas.bind("<Enter>", lambda e, i=index: _show_tooltip(
+            e, hw_state["cards"][i]))
+        canvas.bind("<Leave>", _hide_tooltip)
+
+    def live_tick() -> None:
+        """Uso ao vivo a cada 2s, só com a Visão geral visível."""
+        if pages["Visão geral"].winfo_ismapped() \
+                and not usage_state["inflight"]:
+            usage_state["inflight"] = True
+
+            def done(result) -> None:
+                usage_state["inflight"] = False
+                if isinstance(result, dict):
+                    usage_state["usage"] = result
+                    render_usage()
+
+            run_async(live_usage, done)
+        root.after(2000, live_tick)
+
+    render_usage()
+    render_hw()
     tk.Label(frame, text="Checklist de otimização (clique para ir à página)",
              font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
                  anchor="w", padx=6, pady=(10, 4))
@@ -4527,26 +6343,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
         summary_label.config(
             text=f"{summary['ativas']} de {summary['total']} otimizações ativas{extra}")
 
-        def show(value, suffix=""):
-            return f"{value}{suffix}" if value not in (None, "") else "?"
-
-        res = (f"{info['monitor_largura']}×{info['monitor_altura']}"
-               if info.get("monitor_largura") else "?")
-        hz = info.get("monitor_hz")
-        info_label.config(text=(
-            f"🧠  CPU: {show(info.get('cpu'))}"
-            f"  ({show(info.get('cpu_nucleos'))} núcleos / "
-            f"{show(info.get('cpu_threads'))} threads)\n"
-            f"🎮  GPU: {show(info.get('gpu'))}  ·  driver {show(info.get('gpu_driver'))}\n"
-            f"💾  RAM: {show(info.get('ram_total_gb'), ' GB')} a "
-            f"{show(info.get('ram_velocidade_mhz'), ' MHz')}"
-            f" (nominal {show(info.get('ram_nominal_mhz'), ' MHz')})\n"
-            f"🧩  Placa-mãe: {show(info.get('placa_mae'))}\n"
-            f"🪟  Windows: {show(info.get('windows'))} "
-            f"(build {show(info.get('windows_build'))})\n"
-            f"🖥️  Monitor: {res} @ {show(hz, ' Hz')}"
-            + (f"  ({1000 / hz:.2f} ms/quadro)" if hz else "") + "\n"
-            f"🌐  Conexão: {show(info.get('conexao'))}"))
+        hw_state["cards"] = hardware_cards(info)
+        render_hw()
         for child in checklist_box.winfo_children():
             child.destroy()
         symbols = {"ok": ("✓", OK), "off": ("✗", ACCENT),
@@ -4594,6 +6392,9 @@ def _launch_gui_once(theme_name: str) -> str | None:
     def refresh_home() -> None:
         summary_label.config(text="Lendo informações do PC…")
         run_async(home_data, render_home)
+        if not usage_state["started"]:
+            usage_state["started"] = True
+            live_tick()
 
     def do_full_diagnostic() -> None:
         def done(info) -> None:
@@ -4823,6 +6624,246 @@ def _launch_gui_once(theme_name: str) -> str | None:
     page_actions(frame, ids_windows, "windows", extra=lambda bar: btn(
         bar, "Limpeza de temporários (prévia)", cleanup_preview))
 
+    # ---- Inicialização: apps que abrem com o Windows ----
+    frame = scrollable_page("Inicialização")
+    tk.Label(frame, text="Inicialização", font=("Segoe UI", 16, "bold"),
+             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+    tk.Label(frame, text="Programas que abrem junto com o Windows. "
+                         "Desligar aqui não desinstala nada: usa a chave "
+                         "oficial StartupApproved, igual ao Gerenciador "
+                         "de Tarefas, e dá para religar quando quiser. "
+                         "Menos coisa abrindo = boot e login mais leves.",
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=900,
+             justify="left").pack(anchor="w", padx=6, pady=(0, 8))
+    startup_box = tk.Frame(frame, bg=BG)
+    startup_box.pack(fill="x", padx=2)
+
+    def render_startup(entries) -> None:
+        if isinstance(entries, str):
+            page_message("inicializacao", entries)
+            return
+        for child in startup_box.winfo_children():
+            child.destroy()
+        if not entries:
+            rounded_box(startup_box, "Nenhum app de inicialização "
+                                     "detectado (ou leitura só no Windows).")
+        for entry in entries:
+            switch_card(
+                startup_box, entry["nome"],
+                truncate_text(entry["comando"], 110),
+                [(entry["origem"], "muted"),
+                 ("abre com o Windows" if entry["habilitado"]
+                  else "desligado",
+                  "warn" if entry["habilitado"] else "ok")],
+                entry["habilitado"],
+                lambda enabled, e=entry: set_startup_enabled(e, enabled),
+                "inicializacao")
+        page_message("inicializacao",
+                     f"{len(entries)} app(s) de inicialização. "
+                     "Detalhes no log do Administrador.")
+
+    def refresh_startup() -> None:
+        page_message("inicializacao", "Lendo apps de inicialização…")
+        run_async(startup_entries, render_startup)
+
+    bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
+    btn(bar, "Atualizar lista", refresh_startup, primary=True)
+    add_page_status(frame, "inicializacao")
+    root.after(600, refresh_startup)
+
+    # ---- Limpeza: SCAN circular -> categorias -> LIMPAR ----
+    frame = scrollable_page("Limpeza")
+    tk.Label(frame, text="Limpeza", font=("Segoe UI", 16, "bold"),
+             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+    tk.Label(frame, text="Análise segura de caches e temporários: nada é "
+                         "apagado sem você marcar e confirmar. Nunca "
+                         "toca em documentos, downloads ou área de "
+                         "trabalho — e sem 'limpador de registro', que "
+                         "é placebo perigoso.",
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=900,
+             justify="left").pack(anchor="w", padx=6, pady=(0, 4))
+    clean_state: dict[str, Any] = {"mode": "idle", "scan": [],
+                                   "selected": set(), "angle": 0,
+                                   "progress": 0.0, "label": ""}
+    circle = tk.Canvas(frame, width=224, height=224, bg=BG,
+                       highlightthickness=0, cursor="hand2")
+    circle.pack(anchor="center", pady=8)
+    clean_summary = tk.Label(frame, text="Clique em SCAN para analisar.",
+                             font=("Segoe UI", 11, "bold"), fg=FG, bg=BG)
+    clean_summary.pack(anchor="center", pady=(0, 6))
+    clean_box = tk.Frame(frame, bg=BG)
+    clean_box.pack(fill="x", padx=2)
+
+    def draw_circle() -> None:
+        circle.delete("all")
+        cx = cy = 112
+        mode = clean_state["mode"]
+        # anel externo + arco de progresso/varredura
+        circle.create_oval(cx - 104, cy - 104, cx + 104, cy + 104,
+                           outline=pal["BORDER_STRONG"], width=2)
+        if mode in ("scanning", "cleaning"):
+            start = clean_state["angle"] % 360
+            extent = -300 if mode == "scanning" else \
+                -max(8, 360 * clean_state["progress"])
+            circle.create_arc(cx - 104, cy - 104, cx + 104, cy + 104,
+                              start=start, extent=extent, style="arc",
+                              outline=ACCENT, width=6)
+        elif mode in ("results", "done"):
+            circle.create_arc(cx - 104, cy - 104, cx + 104, cy + 104,
+                              start=90, extent=-359, style="arc",
+                              outline=OK if mode == "done" else ACCENT,
+                              width=6)
+        circle.create_oval(cx - 88, cy - 88, cx + 88, cy + 88,
+                           fill=_blend_hex(CARD, ACCENT, 0.16),
+                           outline=_blend_hex(pal["BORDER"], ACCENT, 0.5),
+                           width=1)
+        labels = {"idle": ("SCAN", "analisar o PC"),
+                  "scanning": ("…", "analisando"),
+                  "results": ("LIMPAR", "só o marcado"),
+                  "cleaning": ("…", clean_state["label"] or "limpando"),
+                  "done": ("SCAN", "analisar de novo")}
+        main, sub = labels[mode]
+        circle.create_text(cx, cy - 12, text=main, fill=FG,
+                           font=("Segoe UI", 26, "bold"))
+        circle.create_text(cx, cy + 22, text=sub, fill=MUTED,
+                           font=("Segoe UI", 9))
+
+    def animate_circle() -> None:
+        if clean_state["mode"] in ("scanning", "cleaning"):
+            clean_state["angle"] += 12
+            draw_circle()
+            root.after(50, animate_circle)
+
+    def render_clean_results(scan) -> None:
+        clean_state["mode"] = "results"
+        clean_state["scan"] = scan
+        admin = is_admin()
+        clean_state["selected"] = {
+            c["id"] for c in scan
+            if c["arquivos"] and (admin or not c.get("admin"))}
+        total_mb = sum(c["mb"] for c in scan)
+        total_files = sum(c["arquivos"] for c in scan)
+        clean_summary.config(
+            text=f"{total_mb:.1f} MB em {total_files} arquivo(s) — "
+                 "marque o que limpar e clique em LIMPAR.")
+        for child in clean_box.winfo_children():
+            child.destroy()
+        for category in scan:
+            row = tk.Canvas(clean_box, height=58, bg=BG,
+                            highlightthickness=0, cursor="hand2")
+            row.pack(fill="x", padx=4, pady=3)
+
+            def draw_row(_event=None, r=row, c=category) -> None:
+                r.delete("all")
+                w = r.winfo_width()
+                if w < 160:
+                    return
+                selected = c["id"] in clean_state["selected"]
+                _round_rect(r, 1, 1, w - 1, 57, RADIUS["md"], fill=CARD,
+                            outline=pal["BORDER"], width=1)
+                _round_rect(r, 14, 18, 36, 40, 6,
+                            fill=ACCENT if selected else pal["CHIP_BG"],
+                            outline="" if selected
+                            else pal["BORDER_STRONG"], width=1)
+                if selected:
+                    r.create_line(19, 29, 23, 34, 31, 23, fill="#ffffff",
+                                  width=3, capstyle="round",
+                                  joinstyle="round")
+                r.create_text(48, 16, anchor="w", text=c["titulo"],
+                              fill=FG, font=("Segoe UI", 10, "bold"))
+                r.create_text(48, 36, anchor="w",
+                              text=truncate_text(c["descricao"],
+                                                 max(24, (w - 260) // 6)),
+                              fill=MUTED, font=("Segoe UI", 8))
+                chip_x = w - 16
+                size_text = (f"{c['arquivos']} arquivo(s) · "
+                             f"{c['mb']:.1f} MB")
+                r.create_text(chip_x, 20, anchor="e", text=size_text,
+                              fill=FG if c["arquivos"] else MUTED,
+                              font=("Segoe UI", 10, "bold"))
+                if c.get("admin"):
+                    _chip(r, w - 76, 34, "admin", pal, tone="warn")
+
+            def toggle_row(_event=None, c=category, r=row) -> None:
+                if c["id"] in clean_state["selected"]:
+                    clean_state["selected"].discard(c["id"])
+                else:
+                    clean_state["selected"].add(c["id"])
+                draw_row()
+
+            row.bind("<Configure>", draw_row)
+            row.bind("<Button-1>", toggle_row)
+        if not admin and any(c.get("admin") and c["arquivos"]
+                             for c in scan):
+            rounded_box(clean_box, "Categorias com chip admin ficam "
+                                   "desmarcadas: rode o GS Boost como "
+                                   "administrador para incluí-las.")
+        draw_circle()
+        page_message("limpeza", "Análise concluída — nada foi apagado "
+                                "ainda.")
+
+    def do_scan() -> None:
+        clean_state["mode"] = "scanning"
+        clean_summary.config(text="Analisando caches e temporários…")
+        draw_circle()
+        animate_circle()
+        run_async(cleanup_scan, lambda scan: (
+            render_clean_results(scan) if isinstance(scan, list)
+            else page_message("limpeza", str(scan))))
+
+    def do_clean() -> None:
+        selected = set(clean_state["selected"])
+        if not selected:
+            page_message("limpeza", "Nada marcado para limpar.")
+            return
+        total_mb = sum(c["mb"] for c in clean_state["scan"]
+                       if c["id"] in selected)
+        if not messagebox.askyesno(
+                APP_NAME, f"Limpar as categorias marcadas "
+                          f"({total_mb:.1f} MB analisados)?\n\n"
+                          "Arquivos em uso ou recentes são ignorados "
+                          "automaticamente."):
+            return
+        clean_state["mode"] = "cleaning"
+        clean_state["progress"] = 0.0
+        draw_circle()
+        animate_circle()
+
+        def work():
+            def progress(index, total, title):
+                clean_state["progress"] = index / max(1, total)
+                clean_state["label"] = title
+            return cleanup_run(selected, progress=progress)
+
+        def done(report) -> None:
+            clean_state["mode"] = "done"
+            if isinstance(report, dict):
+                clean_summary.config(
+                    text=f"✓ {report['mb_liberados']:.1f} MB liberados · "
+                         f"{report['arquivos']} arquivo(s) · "
+                         f"{report['ignorados']} ignorado(s) "
+                         "(em uso/recentes)")
+                page_message("limpeza", "Limpeza concluída. Detalhes no "
+                                        "log do Administrador.")
+            else:
+                page_message("limpeza", str(report))
+            draw_circle()
+            refresh_admin_log()
+
+        run_async(work, done)
+
+    def circle_click(_event=None) -> None:
+        if clean_state["mode"] in ("idle", "done"):
+            do_scan()
+        elif clean_state["mode"] == "results":
+            do_clean()
+
+    circle.bind("<Button-1>", circle_click)
+    draw_circle()
+    add_page_status(frame, "limpeza")
+    page_message("limpeza", "SCAN só analisa. LIMPAR apaga apenas as "
+                            "categorias marcadas.")
+
     # ---- Registro / Mouse ----
     ids_reg = category_page(
         "Registro", "registro",
@@ -4837,7 +6878,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
     page_actions(pages["Mouse"], ids_mouse, "mouse")
 
     # ---- Jogos: tweaks por aplicativo (genérico, qualquer jogo) ----
-    make_page("Jogos")
+    scrollable_page("Jogos")
 
     def build_jogos() -> None:
         frame = pages["Jogos"]
@@ -4889,6 +6930,37 @@ def _launch_gui_once(theme_name: str) -> str | None:
         def jogos_extra(bar) -> None:
             btn(bar, "Escolher jogo (.exe)", choose_game, primary=True)
             btn(bar, "Limpeza de temporários (prévia)", jogos_cleanup)
+
+        # perfil League of Legends: só configs oficiais, com backup
+        tk.Label(frame, text="League of Legends",
+                 font=("Segoe UI", 12, "bold"), fg=FG, bg=BG).pack(
+                     anchor="w", padx=6, pady=(14, 2))
+        install = detect_lol_install()
+        if install is None:
+            tk.Label(frame, text="Instalação não detectada nas pastas "
+                                 "padrão (Riot Games). Se o jogo estiver "
+                                 "em outro disco, estes ajustes ficam "
+                                 "indisponíveis por enquanto.",
+                     font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=900,
+                     justify="left").pack(anchor="w", padx=6, pady=(0, 6))
+        else:
+            tk.Label(frame, text=f"Detectado em {install}. Ajustes nos "
+                                 "arquivos de configuração oficiais do "
+                                 "jogo, com backup .bak — sem tocar no "
+                                 "processo e sem overlay.",
+                     font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=900,
+                     justify="left").pack(anchor="w", padx=6, pady=(0, 6))
+            for setting_id, (_f, _k, _on, _off, title, desc) in \
+                    LOL_SETTINGS.items():
+                state = lol_setting_state(install, setting_id)
+                chips = [("config oficial", "ok")]
+                if state is None:
+                    chips.append(("? chave não encontrada", "warn"))
+                switch_card(
+                    frame, title, desc, chips, state,
+                    lambda enabled, sid=setting_id, inst=install:
+                        set_lol_setting(inst, sid, enabled),
+                    "jogos")
 
         page_actions(frame, ids, "jogos", extra=jogos_extra)
 
@@ -5075,7 +7147,44 @@ def _launch_gui_once(theme_name: str) -> str | None:
     add_output(frame, "rede", height=13)
     show("rede", "Os disparos do ping e os tamanhos do MTU aparecem "
                  "aqui em tempo real.")
-    tk.Label(frame, text="Modificação de rede (experimental)",
+    tk.Label(frame, text="DNS rápido (reversível, salva o anterior)",
+             font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
+                 anchor="w", padx=6, pady=(10, 2))
+    tk.Label(frame, text="Trocar o DNS pode deixar a resolução de nomes "
+                         "mais rápida/estável. Exige administrador. "
+                         "Automático volta para o DNS do provedor (DHCP).",
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=900,
+             justify="left").pack(anchor="w", padx=6, pady=(0, 4))
+    dns_label = tk.Label(frame, text="DNS atual: clique em um botão ou "
+                                     "rode o diagnóstico de rede.",
+                         font=("Segoe UI", 9), fg=FG, bg=BG)
+    dns_label.pack(anchor="w", padx=10, pady=2)
+
+    def do_dns(choice: str) -> None:
+        def work():
+            status = dns_status()
+            adapter = next((name for name in status
+                            if "ethernet" in name.lower()), None) or \
+                next(iter(status), None)
+            if not adapter:
+                return "Nenhum adaptador detectado para trocar o DNS."
+            return set_dns(adapter, choice)
+
+        if not messagebox.askyesno(
+                APP_NAME, "Alterar o DNS exige executar o app como "
+                          "administrador. Continuar?"):
+            return
+        page_message("rede", "Aplicando DNS…")
+        run_async(work, lambda msg: (page_message("rede", str(msg)),
+                                     refresh_admin_log()))
+
+    dns_bar = tk.Frame(frame, bg=BG)
+    dns_bar.pack(anchor="w", padx=2, pady=4)
+    btn(dns_bar, "DNS automático", lambda: do_dns("automatico"))
+    btn(dns_bar, "DNS 1.1.1.1 (Cloudflare)", lambda: do_dns("cloudflare"))
+    btn(dns_bar, "DNS 8.8.8.8 (Google)", lambda: do_dns("google"))
+
+    tk.Label(frame, text="Modificações de rede (experimentais)",
              font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
                  anchor="w", padx=6, pady=(8, 2))
     ids_rede = []
@@ -5089,6 +7198,153 @@ def _launch_gui_once(theme_name: str) -> str | None:
     btn(bar, "Reverter tudo (backup)",
         lambda: revert_all_feedback("rede"))
     add_page_status(frame, "rede")
+
+    # ---- BIOS: análise somente leitura + guia (nada é alterado) ----
+    frame = scrollable_page("BIOS")
+    tk.Label(frame, text="BIOS", font=("Segoe UI", 16, "bold"),
+             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+    tk.Label(frame, text="Análise somente leitura e guia passo a passo. "
+                         "O GS Boost não altera a BIOS pelo Windows — "
+                         "quem confirma cada mudança é você, no setup.",
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=900,
+             justify="left").pack(anchor="w", padx=6, pady=(0, 8))
+
+    bios_state: dict[str, Any] = {"analysis": None}
+    hero = tk.Canvas(frame, height=132, bg=BG, highlightthickness=0)
+    hero.pack(fill="x", padx=4, pady=4)
+    bios_bar = tk.Frame(frame, bg=BG)
+    bios_bar.pack(anchor="w", padx=2, pady=6)
+    bios_results = tk.Frame(frame, bg=BG)
+    bios_results.pack(fill="x", padx=2)
+
+    def draw_hero(_event=None) -> None:
+        hero.delete("all")
+        w = hero.winfo_width()
+        if w < 200:
+            return
+        _round_rect(hero, 2, 3, w - 1, 131, RADIUS["lg"],
+                    fill=pal["SHADOW"], outline="")
+        _round_rect(hero, 1, 1, w - 2, 129, RADIUS["lg"],
+                    fill=_blend_hex(CARD, ACCENT, 0.10),
+                    outline=_blend_hex(pal["BORDER"], ACCENT, 0.45), width=1)
+        _round_rect(hero, 20, 24, 68, 72, 14,
+                    fill=_blend_hex(CARD, ACCENT, 0.22), outline="")
+        _draw_hw_icon(hero, "placa_mae", 44, 48, ACCENT)
+        hero.create_text(86, 34, anchor="w", text="⚡ Análise de BIOS",
+                         fill=FG, font=("Segoe UI", 15, "bold"))
+        hero.create_text(86, 58, anchor="w",
+                         text="Otimize a fundo seu sistema e sua BIOS",
+                         fill=MUTED, font=("Segoe UI", 10))
+        _chip(hero, 86, 76, "✓ Processo seguro e controlado", pal,
+              tone="ok")
+        _chip(hero, 86 + 196, 76, "somente leitura", pal, tone="muted")
+        info = (bios_state["analysis"] or {}).get("info") or {}
+        if info.get("placa_mae"):
+            hero.create_text(w - 20, 34, anchor="e",
+                             text=truncate_text(re.sub(
+                                 r"\s+(Technology\s+)?Co\.,?\s*Ltd\.?\s*",
+                                 " ", info["placa_mae"]).strip(), 42),
+                             fill=FG, font=("Segoe UI", 9, "bold"))
+            hero.create_text(w - 20, 54, anchor="e",
+                             text=f"BIOS {info.get('bios_versao') or '?'}"
+                                  + (f" · {info['bios_data']}"
+                                     if info.get("bios_data") else ""),
+                             fill=MUTED, font=("Segoe UI", 9))
+
+    hero.bind("<Configure>", draw_hero)
+
+    reboot_btn_holder: dict[str, Any] = {}
+
+    def render_bios(analysis) -> None:
+        if isinstance(analysis, str):
+            page_message("bios", analysis)
+            return
+        bios_state["analysis"] = analysis
+        draw_hero()
+        for child in bios_results.winfo_children():
+            child.destroy()
+        symbols = {"ok": ("✓", OK), "off": ("✗", ACCENT),
+                   "unknown": ("?", MUTED)}
+        for item in analysis["itens"]:
+            symbol, color = symbols[item["status"]]
+            height = 64 if item.get("guia") else 44
+            row = tk.Canvas(bios_results, height=height, bg=BG,
+                            highlightthickness=0)
+            row.pack(fill="x", padx=4, pady=3)
+
+            def draw_row(_event=None, r=row, it=item, sym=symbol,
+                         col=color, h=height) -> None:
+                r.delete("all")
+                w = r.winfo_width()
+                if w < 120:
+                    return
+                _round_rect(r, 1, 1, w - 1, h - 1, RADIUS["md"], fill=CARD,
+                            outline=pal["BORDER"], width=1)
+                r.create_oval(12, 11, 34, 33,
+                              fill=_blend_hex(CARD, col, 0.16), outline="")
+                r.create_text(23, 22, text=sym, fill=col,
+                              font=("Segoe UI", 11, "bold"))
+                r.create_text(46, 16, anchor="w", text=it["titulo"],
+                              fill=FG, font=("Segoe UI", 9, "bold"))
+                if it["detalhe"]:
+                    r.create_text(46, 32, anchor="w",
+                                  text=truncate_text(
+                                      it["detalhe"], max(20, (w - 70) // 6)),
+                                  fill=MUTED, font=("Segoe UI", 8))
+                if it.get("guia"):
+                    r.create_text(46, 50, anchor="w",
+                                  text="onde mexer: " + truncate_text(
+                                      it["guia"], max(20, (w - 130) // 6)),
+                                  fill=pal["WARN"], font=("Segoe UI", 8))
+
+            row.bind("<Configure>", draw_row)
+        tk.Label(bios_results, text="Segurança antes de mexer",
+                 font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
+                     anchor="w", padx=6, pady=(12, 4))
+        for tip in analysis["avisos"]:
+            rounded_box(bios_results, f"💡 {tip}")
+        # botão de reiniciar: só com UEFI confirmado (recurso oficial)
+        info = analysis["info"]
+        button = reboot_btn_holder.get("btn")
+        if button is not None:
+            if info.get("boot_mode") == "UEFI":
+                button.config(state="normal")
+                page_message("bios", "Análise concluída. Boot UEFI "
+                                     "detectado: o botão reinicia direto "
+                                     "para o setup da BIOS.")
+            else:
+                button.config(state="disabled")
+                page_message("bios", "Análise concluída. Reiniciar para a "
+                                     "BIOS exige boot UEFI"
+                                     + (f" (modo atual: {info['boot_mode']})"
+                                        if info.get("boot_mode") else
+                                        " (modo de boot não detectado)")
+                                     + " — entre no setup pela tecla "
+                                       "indicada ao ligar o PC.")
+        log_event("BIOS_ANALISE",
+                  " ".join(f"{i['id']}={i['status']}"
+                           for i in analysis["itens"]))
+
+    def do_bios_analysis() -> None:
+        page_message("bios", "Analisando a BIOS (somente leitura)…")
+        run_async(bios_analysis, render_bios)
+
+    def do_reboot_bios() -> None:
+        if messagebox.askyesno(
+                APP_NAME,
+                "Reiniciar agora direto para o setup da BIOS?\n\n"
+                "Salve seu trabalho antes: o PC reinicia imediatamente. "
+                "É o recurso oficial do Windows (shutdown /r /fw) — "
+                "nenhuma configuração é alterada pelo GS Boost."):
+            page_message("bios", reboot_to_bios())
+
+    btn(bios_bar, "⚡ Iniciar análise", do_bios_analysis, primary=True)
+    reboot_btn_holder["btn"] = btn(bios_bar, "Reiniciar para a BIOS",
+                                   do_reboot_bios)
+    reboot_btn_holder["btn"].config(state="disabled")
+    add_page_status(frame, "bios")
+    page_message("bios", "Clique em Iniciar análise. O botão Reiniciar "
+                         "para a BIOS libera se o boot for UEFI.")
 
     # ---- Input Lag: funções + gráfico de estimativa + relatório limpo ----
     frame = scrollable_page("Input Lag")
@@ -5606,6 +7862,10 @@ def main() -> int:
                         help="diagnóstico de rede + ping (somente leitura)")
     parser.add_argument("--mtu", action="store_true",
                         help="mede o MTU do caminho (diagnóstico, não altera nada)")
+    parser.add_argument("--limpeza-scan", action="store_true",
+                        help="análise da página Limpeza (não apaga nada)")
+    parser.add_argument("--bios", action="store_true",
+                        help="análise somente leitura da BIOS + guia")
     parser.add_argument("--checklist", action="store_true",
                         help="infos do PC + checklist de otimização (✓/✗/?)")
     parser.add_argument("--ativar", metavar="KEY",
@@ -5702,6 +7962,10 @@ def main() -> int:
                          indent=2, ensure_ascii=False))
     elif args.mtu:
         out.append(json.dumps(mtu_test(), indent=2, ensure_ascii=False))
+    elif args.limpeza_scan:
+        out.append(format_cleanup_scan(cleanup_scan()))
+    elif args.bios:
+        out.append(format_bios_report(bios_analysis()))
     elif args.checklist:
         info, items = home_data()
         out.append(json.dumps({"pc": info, "resumo": checklist_summary(items),

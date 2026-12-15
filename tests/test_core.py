@@ -375,7 +375,7 @@ def test_build_checklist_ok_off_unknown():
     assert by_id["ram_xmp"]["status"] == "off"         # 2133 < 3200: XMP off
     assert by_id["monitor_hz_max"]["status"] == "ok"
     assert by_id["conexao_cabo"]["status"] == "off"    # Wi-Fi
-    assert by_id["network_throttling_off"]["pagina"] == "Rede"
+    assert "network_throttling_off" not in by_id  # checklist só principais
     summary = checklist_summary(items)
     assert summary["ativas"] == 3
     assert summary["total"] == 6  # ? ficam fora da conta
@@ -393,7 +393,7 @@ def test_build_checklist_sem_dados_eh_unknown():
 
 def test_janelas_compactas_e_centralizadas():
     import gabriel_boost as gb
-    assert gb.ACTIVATION_WINDOW_SIZE == (420, 470)
+    assert gb.ACTIVATION_WINDOW_SIZE == (420, 545)
     assert gb.SPLASH_WINDOW_SIZE[0] == 420
     assert gb.centered_geometry(420, 470, 1920, 1080) == "420x470+750+305"
     # tela menor que a janela: nunca posição negativa
@@ -1031,7 +1031,8 @@ def test_reinicializacao_pendente_acumula_e_limpa_apos_boot(
     # tweaks que exigem reinicio estao marcados como tal
     reboot_ids = {t.id for t in gb.STATIC_TWEAKS if t.needs_reboot}
     assert reboot_ids == {"hags", "usb_selective_suspend_off",
-                          "network_throttling_off"}
+                          "network_throttling_off", "fast_startup_off",
+                          "power_throttling_off", "mpo_off"}
 
 
 def test_validade_comeca_na_ativacao_nao_na_geracao(tmp_path, monkeypatch):
@@ -1075,3 +1076,254 @@ def test_historico_keys_excluir_limpar_e_antigas(tmp_path, monkeypatch):
     # keys nunca aparecem no log
     assert k1 not in gb.read_admin_log()
     assert k2 not in gb.read_admin_log()
+
+
+# --- dashboard de hardware (uso ao vivo + cards) ---
+
+def test_parse_nvidia_smi_e_fallbacks():
+    from gabriel_boost import parse_nvidia_smi
+    gpu = parse_nvidia_smi("12, 47, 1024, 8188\n")
+    assert gpu == {"util_pct": 12.0, "temp_c": 47.0,
+                   "mem_used_mb": 1024.0, "mem_total_mb": 8188.0}
+    # várias GPUs: fica a dedicada (maior VRAM)
+    assert parse_nvidia_smi("5, 40, 100, 2048\n30, 60, 3000, 8188")[
+        "util_pct"] == 30.0
+    # [N/A] vira None, lixo vira {}
+    assert parse_nvidia_smi("[N/A], [N/A], 512, 4096")["util_pct"] is None
+    assert parse_nvidia_smi("") == {}
+    assert parse_nvidia_smi("(erro: nao achou)") == {}
+
+
+def test_cpu_percent_por_delta():
+    from gabriel_boost import cpu_percent
+    assert cpu_percent((1000, 400), (2000, 700)) == 70.0
+    assert cpu_percent((1000, 1000), (2000, 2000)) == 0.0
+    assert cpu_percent(None, (2000, 700)) is None
+    assert cpu_percent((1000, 400), (1000, 400)) is None
+
+
+def test_dashboard_normaliza_hardware_sem_inventar():
+    from gabriel_boost import normalize_pc_info
+    raw = {
+        "cpu": {"Name": "AMD Ryzen 7 5700X 8-Core Processor",
+                "NumberOfCores": 8, "NumberOfLogicalProcessors": 16},
+        # AdapterRAM no teto de 4 GB = overflow, não pode virar "4 GB"
+        "gpu": {"Name": "NVIDIA GeForce RTX 4060 Ti",
+                "DriverVersion": "32.0.16.1088", "AdapterRAM": 4293918720},
+        "ram": [{"Capacity": 17179869184, "Speed": 3200,
+                 "ConfiguredClockSpeed": 3200, "SMBIOSMemoryType": 26}] * 2,
+        "os": {"Caption": "Microsoft Windows 11 Pro", "BuildNumber": "26300"},
+        "board": {"Manufacturer": "Gigabyte Technology Co., Ltd.",
+                  "Product": "B550M AORUS ELITE"},
+        "disk": {"FriendlyName": "KINGSTON SNV3S1000G", "MediaType": "SSD",
+                 "BusType": "NVMe", "Size": 1000204886016},
+    }
+    info = normalize_pc_info(raw, {"largura": 1920, "altura": 1080,
+                                   "hz_atual": 360, "hz_maximo": 360},
+                             "Cabo (Ethernet)")
+    assert info["gpu_vram_gb"] is None
+    assert info["ram_tipo"] == "DDR4" and info["ram_total_gb"] == 32
+    assert info["disco_tipo"] == "NVMe" and info["disco_total_gb"] == 932
+    # registro qwMemorySize (64 bits) é confiável
+    raw["vram_bytes"] = 8589934592
+    assert normalize_pc_info(raw)["gpu_vram_gb"] == 8
+    # sem disco/tipo detectado: None, nunca chute
+    vazio = normalize_pc_info({})
+    assert vazio["disco_tipo"] is None and vazio["ram_tipo"] is None
+
+
+def test_hardware_cards_e_uso():
+    from gabriel_boost import hardware_cards, usage_cards, truncate_text
+    info = {"cpu": "AMD Ryzen 7 5700X 8-Core Processor", "cpu_nucleos": 8,
+            "cpu_threads": 16, "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "gpu_driver": "32.0.16.1088", "gpu_vram_gb": 8,
+            "ram_total_gb": 32, "ram_tipo": "DDR4",
+            "ram_velocidade_mhz": 3200, "ram_nominal_mhz": 3200,
+            "disco_modelo": "KINGSTON SNV3S1000G", "disco_tipo": "NVMe",
+            "disco_total_gb": 932, "windows": "Microsoft Windows 11 Pro",
+            "windows_build": "26300",
+            "placa_mae": "Gigabyte Technology Co., Ltd. B550M AORUS ELITE",
+            "monitor_largura": 1920, "monitor_altura": 1080,
+            "monitor_hz": 360, "conexao": "Cabo (Ethernet)"}
+    cards = {c["id"]: c for c in hardware_cards(info)}
+    assert cards["cpu"]["valor"] == "AMD Ryzen 7 5700X"
+    assert ("8 núcleos", "accent") in cards["cpu"]["chips"]
+    assert cards["gpu"]["valor"] == "RTX 4060 Ti"
+    assert ("8 GB VRAM", "accent") in cards["gpu"]["chips"]
+    assert ("DDR4", "accent") in cards["memoria"]["chips"]
+    assert ("NVMe", "accent") in cards["disco"]["chips"]
+    assert cards["sistema"]["valor"] == "Windows 11 Pro"
+    assert ("360 Hz", "accent") in cards["monitor"]["chips"]
+    # sem dado: "—"
+    assert all(c["valor"] == "—" for c in hardware_cards({}))
+    uso = usage_cards({"cpu_pct": 12, "gpu_pct": None,
+                       "memoria": {"pct": 55, "usado_gb": 17.6,
+                                   "total_gb": 32},
+                       "disco": {"pct": 47, "livre_gb": 493,
+                                 "total_gb": 932}})
+    assert [c["titulo"] for c in uso] == [
+        "CPU", "GPU", "Memória", "Armazenamento"]
+    assert uso[1]["pct"] is None  # sem nvidia-smi: "—", não inventa
+    assert uso[2]["detalhe"] == "17.6 de 32 GB"
+    assert truncate_text("KINGSTON SNV3S1000G", 10) == "KINGSTON…"
+    assert truncate_text("RTX 4060 Ti", 20) == "RTX 4060 Ti"
+
+
+def test_bios_vendor_e_guias():
+    from gabriel_boost import bios_vendor, build_bios_checklist
+    assert bios_vendor("Gigabyte Technology Co., Ltd. B550M") == "gigabyte"
+    assert bios_vendor("ASUSTeK COMPUTER INC. ROG STRIX") == "asus"
+    assert bios_vendor("Micro-Star International MAG B550") == "msi"
+    assert bios_vendor("ASRock B550M") == "asrock"
+    assert bios_vendor("Placa qualquer") == "generico"
+    # guia do XMP muda com o fabricante
+    base = {"ram_velocidade_mhz": 2133, "ram_nominal_mhz": 3200}
+    giga = {i["id"]: i for i in build_bios_checklist(
+        {**base, "fabricante": "gigabyte"})}
+    asus = {i["id"]: i for i in build_bios_checklist(
+        {**base, "fabricante": "asus"})}
+    assert giga["xmp"]["status"] == "off"
+    assert "Extreme Memory Profile" in giga["xmp"]["guia"]
+    assert "D.O.C.P" in asus["xmp"]["guia"]
+
+
+def test_bios_checklist_inferencias():
+    from gabriel_boost import build_bios_checklist, normalize_bios_info
+    raw = {"bios": {"SMBIOSBIOSVersion": "F18",
+                    "ReleaseDate": "20250312000000.000000-180"},
+           "board": {"Manufacturer": "Gigabyte Technology Co., Ltd.",
+                     "Product": "B550M AORUS ELITE"},
+           "cpu": {"VirtualizationFirmwareEnabled": False},
+           "ram": [{"Speed": 3200, "ConfiguredClockSpeed": 3200}],
+           "tpm": {"SpecVersion": "2.0, 0, 1.38",
+                   "IsEnabled_InitialValue": True},
+           "pe_firmware_type": 1, "secure_boot": None, "rebar": None}
+    info = normalize_bios_info(raw)
+    assert info["boot_mode"] == "Legacy/CSM" and info["bios_data"] == "2025-03-12"
+    itens = {i["id"]: i for i in build_bios_checklist(info)}
+    assert itens["boot_uefi"]["status"] == "off"
+    assert "CSM Support" in itens["boot_uefi"]["guia"]
+    assert itens["secure_boot"]["status"] == "unknown"
+    assert itens["tpm"]["status"] == "ok"
+    assert itens["xmp"]["status"] == "ok" and itens["xmp"]["guia"] == ""
+    assert itens["virtualizacao"]["status"] == "off"
+    assert itens["rebar"]["status"] == "unknown"
+    assert itens["above4g"]["status"] == "unknown"
+    assert itens["pbo"]["status"] == "unknown"
+    # sem nenhum dado: tudo "?" ou info, nunca inventa ✓
+    vazio = {i["id"]: i for i in build_bios_checklist(normalize_bios_info({}))}
+    assert vazio["boot_uefi"]["status"] == "unknown"
+    assert vazio["tpm"]["status"] == "unknown"
+
+
+def test_rebar_parse_e_inferencia():
+    from gabriel_boost import parse_nvidia_bar1, rebar_status
+    texto = ("    BAR1 Memory Usage\n        Total : 8192 MiB\n"
+             "        Used : 12 MiB\n        Free : 8180 MiB\n"
+             "    FB Memory Usage\n        Total : 8192 MiB")
+    assert parse_nvidia_bar1(texto)["bar1_total_mb"] == 8192.0
+    assert parse_nvidia_bar1("")["bar1_total_mb"] is None
+    assert rebar_status(8192, 8188) is True
+    assert rebar_status(256, 8188) is False
+    assert rebar_status(1024, 8188) is None
+    assert rebar_status(None, 8188) is None
+
+
+def test_novos_tweaks_registro_e_categorias():
+    from gabriel_boost import STATIC_TWEAKS, TWEAK_CATEGORY
+    ids = {t.id for t in STATIC_TWEAKS}
+    for esperado in ("visual_fx_performance", "transparency_off",
+                     "animations_off", "background_apps_off",
+                     "delivery_optimization_off", "notifications_off",
+                     "widgets_off", "copilot_off", "web_search_off",
+                     "telemetry_min", "fast_startup_off",
+                     "keyboard_repeat_fast", "sticky_filter_keys_off",
+                     "power_throttling_off", "mpo_off", "vrr_on"):
+        assert esperado in ids and esperado in TWEAK_CATEGORY
+    # automático continua conservador: nada de estética/experimental novo
+    from gabriel_boost import MAX_PERFORMANCE_TWEAK_IDS
+    assert not (set(MAX_PERFORMANCE_TWEAK_IDS) & {
+        "visual_fx_performance", "transparency_off", "animations_off",
+        "telemetry_min", "mpo_off", "power_throttling_off"})
+
+
+def test_inicializacao_startup_approved():
+    from gabriel_boost import parse_startup_approved, startup_approved_bytes
+    assert parse_startup_approved(None) is True
+    assert parse_startup_approved(bytes([2, 0, 0, 0])) is True
+    assert parse_startup_approved(bytes([3, 0, 0, 0])) is False
+    assert startup_approved_bytes(True)[0] == 2
+    assert startup_approved_bytes(False)[0] == 3
+    assert len(startup_approved_bytes(True)) == 12
+
+
+def test_dns_parse_e_comando():
+    from gabriel_boost import build_dns_command, parse_dns_servers
+    assert parse_dns_servers(
+        [{"InterfaceAlias": "Ethernet", "ServerAddresses": ["1.1.1.1"]},
+         {"InterfaceAlias": "Wi-Fi", "ServerAddresses": "8.8.8.8"}]) == {
+        "Ethernet": ["1.1.1.1"], "Wi-Fi": ["8.8.8.8"]}
+    assert "1.1.1.1" in build_dns_command("Ethernet", "cloudflare")
+    assert "ResetServerAddresses" in build_dns_command("Ethernet",
+                                                       "automatico")
+
+
+def test_nagle_por_interface():
+    from gabriel_boost import nagle_tweak
+    tweak = nagle_tweak(["{AAAA}", "{BBBB}"])
+    assert tweak.id == "nagle_off" and len(tweak.values) == 4
+    assert tweak.needs_admin and tweak.needs_reboot
+    assert "placebo" in tweak.evidence
+    assert nagle_tweak([]) is None
+
+
+def test_limpeza_scan_filtros_e_limpar(tmp_path):
+    import os, time
+    from gabriel_boost import cleanup_run, cleanup_scan, format_cleanup_scan
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    old = temp / "velho.tmp"
+    old.write_bytes(b"x" * 2048)
+    recent = temp / "recente.tmp"
+    recent.write_bytes(b"y" * 1024)
+    empty = temp / "vazia"
+    empty.mkdir()
+    now = time.time()
+    os.utime(old, (now - 48 * 3600, now - 48 * 3600))
+    os.utime(empty, (now - 48 * 3600, now - 48 * 3600))
+    roots = {"temp_usuario": temp, "pastas_vazias": temp}
+    scan = {c["id"]: c for c in cleanup_scan(roots, now=now)}
+    # recente (<24h) fica fora do scan e conta como pulado
+    assert scan["temp_usuario"]["arquivos"] == 1
+    assert scan["temp_usuario"]["bytes"] == 2048
+    assert scan["temp_usuario"]["recentes_pulados"] == 1
+    assert scan["pastas_vazias"]["arquivos"] == 1
+    assert "Total analisado" in format_cleanup_scan(list(scan.values()))
+    report = cleanup_run({"temp_usuario", "pastas_vazias"}, roots, now=now)
+    assert report["arquivos"] == 2  # velho.tmp + pasta vazia
+    assert report["mb_liberados"] == 0.0
+    assert report["ignorados"] == 1  # o recente
+    assert not old.exists() and recent.exists() and not empty.exists()
+
+
+def test_lol_config_com_backup(tmp_path):
+    from gabriel_boost import (detect_lol_install, lol_setting_state,
+                               set_lol_setting)
+    config = tmp_path / "Config"
+    config.mkdir()
+    (config / "game.cfg").write_text("[General]\nWaitForVSync=1\n"
+                                     "ShadowQuality=2\n", encoding="utf-8")
+    (config / "LeagueClientSettings.yaml").write_text(
+        "install:\n  LowSpecMode: false\n", encoding="utf-8")
+    assert detect_lol_install([str(tmp_path)]) == tmp_path
+    assert lol_setting_state(tmp_path, "lol_vsync_off") is False
+    assert lol_setting_state(tmp_path, "lol_low_spec") is False
+    # chave ausente = "?" e não edita
+    assert lol_setting_state(tmp_path, "lol_close_client") is None
+    assert "não encontrada" in set_lol_setting(tmp_path,
+                                               "lol_close_client", True)
+    msg = set_lol_setting(tmp_path, "lol_vsync_off", True)
+    assert "Backup" in msg
+    assert "WaitForVSync=0" in (config / "game.cfg").read_text()
+    assert (config / "game.cfg.bak").exists()
+    assert lol_setting_state(tmp_path, "lol_vsync_off") is True
