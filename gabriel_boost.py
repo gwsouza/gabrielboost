@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.1 — otimizador transparente e reversível para CS2/Windows.
+GS Boost 0.5.2 — otimizador transparente e reversível para CS2/Windows.
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo do CS2.
@@ -39,7 +39,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -728,6 +728,172 @@ def ping_stats(host: str, count: int = 10) -> dict:
     return ping_test(host, count)
 
 
+# --- Ping ao vivo (streaming): cada amostra aparece na hora (v0.5.2) ---
+# O teste antigo rodava o ping inteiro e so mostrava no fim: parecia
+# travado. Agora cada linha do processo e parseada e emitida em tempo
+# real, com contador, timeout por amostra, timeout total e cancelamento.
+
+_PING_TIMEOUT_HINTS = ("esgotado o tempo", "tempo limite", "timed out",
+                       "time out", "request timeout")
+_PING_UNREACHABLE_HINTS = ("inacessível", "inacessivel", "unreachable",
+                           "não foi possível encontrar", "could not find",
+                           "falha geral", "general failure")
+
+
+def parse_ping_line(line: str) -> dict | None:
+    """Uma linha da saída do ping -> evento, ou None (cabeçalho/resumo).
+
+    Evento: {"tipo": "resposta"|"timeout"|"erro", "ms": float|None,
+    "texto": linha limpa}. Entende pt-BR e en-US.
+    """
+    text = (line or "").strip()
+    if not text:
+        return None
+    lowered = text.lower()
+    samples = parse_ping_samples(text)
+    if samples and ("resposta" in lowered or "reply" in lowered
+                    or "bytes=" in lowered or "bytes:" in lowered):
+        return {"tipo": "resposta", "ms": samples[0], "texto": text}
+    if any(hint in lowered for hint in _PING_TIMEOUT_HINTS):
+        return {"tipo": "timeout", "ms": None, "texto": text}
+    if any(hint in lowered for hint in _PING_UNREACHABLE_HINTS):
+        return {"tipo": "erro", "ms": None, "texto": text}
+    if samples:  # linha de resposta sem rotulo reconhecido
+        return {"tipo": "resposta", "ms": samples[0], "texto": text}
+    return None
+
+
+def format_ping_sample(index: int, count: int, host: str,
+                       event: dict) -> str:
+    """Linha ao vivo da caixinha: contador + resultado da amostra."""
+    prefix = f"[{index}/{count}]"
+    if event.get("tipo") == "resposta":
+        ms = event.get("ms")
+        shown = "<1" if ms is not None and ms <= 0.5 else f"{ms:.0f}"
+        return f"{prefix} Resposta de {host}: tempo={shown}ms"
+    if event.get("tipo") == "timeout":
+        return f"{prefix} Esgotado o tempo limite do pedido (timeout)."
+    return f"{prefix} {event.get('texto') or 'Sem resposta.'}"
+
+
+def _ping_command(host: str, count: int,
+                  timeout_ms: int = 1000) -> list[str]:
+    if IS_WINDOWS:
+        return ["ping", "-n", str(count), "-w", str(timeout_ms), host]
+    return ["ping", "-c", str(count), "-W",
+            str(max(1, round(timeout_ms / 1000))), host]
+
+
+def _spawn_ping(cmd: list[str]):
+    return subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace", bufsize=1,
+        **hidden_subprocess_kwargs())
+
+
+def ping_test_stream(host: str, count: int = 20, on_event=None,
+                     cancel_event=None, process_factory=None,
+                     timeout_per_sample: float = 3.5,
+                     total_timeout: float | None = None) -> dict:
+    """Ping com progresso ao vivo.
+
+    on_event(linha_formatada, indice, total) e chamado a cada amostra
+    (resposta, timeout ou erro) assim que ela acontece. Nunca fica
+    parado: sem linha nova por `timeout_per_sample` segundos o processo
+    e encerrado; `total_timeout` (padrao: count*2+10) e o teto absoluto;
+    `cancel_event` (threading.Event) cancela e mata o processo.
+    Retorna as mesmas estatisticas de ping_test + "cancelado".
+    """
+    import queue as queue_module
+
+    host = (host or "").strip() or "1.1.1.1"
+    count = max(1, int(count))
+    if total_timeout is None:
+        total_timeout = count * 2 + 10
+    factory = process_factory or _spawn_ping
+    samples: list[float] = []
+    seen = 0
+    cancelled = False
+    timed_out = False
+    try:
+        proc = factory(_ping_command(host, count))
+    except OSError as exc:
+        stats = ping_statistics([], count)
+        stats.update({"host": host, "cancelado": False,
+                      "interpretacao": [f"Não consegui iniciar o ping: {exc}"]})
+        return stats
+
+    lines: queue_module.Queue = queue_module.Queue()
+
+    def reader() -> None:
+        try:
+            for line in proc.stdout:  # type: ignore[union-attr]
+                lines.put(line)
+        except Exception:
+            pass
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=reader, daemon=True).start()
+    started = time.monotonic()
+    last_event_at = started
+    finished = False
+    while not finished and seen < count:
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            break
+        now = time.monotonic()
+        if now - started > total_timeout:
+            timed_out = True
+            break
+        if now - last_event_at > timeout_per_sample and seen < count:
+            # processo mudo alem do timeout da amostra: nao espera para
+            # sempre (host que nao responde nem imprime timeout)
+            timed_out = True
+            break
+        try:
+            line = lines.get(timeout=0.1)
+        except queue_module.Empty:
+            if proc.poll() is not None and lines.empty():
+                break
+            continue
+        if line is None:
+            break
+        last_event_at = time.monotonic()  # qualquer linha = processo vivo
+        event = parse_ping_line(line)
+        if event is None:
+            continue
+        seen += 1
+        last_event_at = time.monotonic()
+        if event["tipo"] == "resposta" and event["ms"] is not None:
+            samples.append(event["ms"])
+        if on_event is not None:
+            on_event(format_ping_sample(seen, count, host, event),
+                     seen, count)
+    if cancelled or timed_out or seen < count:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=3)
+    except Exception:
+        pass
+    sent = seen if cancelled else count
+    stats = ping_statistics(samples, max(sent, 1))
+    stats["host"] = host
+    stats["cancelado"] = cancelled
+    stats["timeout"] = timed_out
+    notes = interpret_ping(stats)
+    if cancelled:
+        notes = [f"Teste cancelado na amostra {seen}/{count}."] + notes
+    elif timed_out and seen < count:
+        notes = [f"Teste encerrado por timeout na amostra {seen}/{count} "
+                 f"(sem resposta do processo)."] + notes
+    stats["interpretacao"] = notes
+    return stats
+
+
 # --- MTU: maior payload sem fragmentação (diagnóstico; nada é alterado) ---
 
 _FRAGMENT_HINTS = ("fragmentado", "fragmented", "fragmentation needed",
@@ -742,26 +908,46 @@ def mtu_probe_succeeded(output: str) -> bool:
     return bool(parse_ping_samples(output))
 
 
-def mtu_probe(host: str, payload: int, runner=run) -> bool:
+def mtu_probe_detail(host: str, payload: int,
+                     runner=run) -> tuple[bool, str]:
+    """(passou, motivo): motivo em ok|fragmentou|sem-resposta."""
     if IS_WINDOWS:
         cmd = ["ping", "-f", "-l", str(payload), "-n", "1", "-w", "2000", host]
     else:
         cmd = ["ping", "-M", "do", "-s", str(payload), "-c", "1", "-W", "2", host]
-    return mtu_probe_succeeded(runner(cmd, timeout=10))
+    output = runner(cmd, timeout=6)
+    if mtu_probe_succeeded(output):
+        return True, "ok"
+    text = (output or "").lower()
+    if any(hint in text for hint in _FRAGMENT_HINTS):
+        return False, "fragmentou"
+    return False, "sem-resposta"
 
 
-def find_max_payload(probe, lo: int = 576, hi: int = 1472) -> int | None:
+def mtu_probe(host: str, payload: int, runner=run) -> bool:
+    return mtu_probe_detail(host, payload, runner)[0]
+
+
+def find_max_payload(probe, lo: int = 576, hi: int = 1472,
+                     should_cancel=None) -> int | None:
     """Busca binária do maior payload (bytes) aceito sem fragmentação.
 
     `probe(payload) -> bool`. Retorna None se nem `lo` passa (host não
-    responde a ICMP ou caminho muito restrito).
+    responde a ICMP ou caminho muito restrito) ou se cancelado.
     """
-    if not probe(lo):
+    def cancelled() -> bool:
+        return bool(should_cancel and should_cancel())
+
+    if cancelled() or not probe(lo):
+        return None
+    if cancelled():
         return None
     if probe(hi):
         return hi
     # invariante: lo passa, hi não passa
     while hi - lo > 1:
+        if cancelled():
+            return None
         mid = (lo + hi) // 2
         if probe(mid):
             lo = mid
@@ -770,12 +956,38 @@ def find_max_payload(probe, lo: int = 576, hi: int = 1472) -> int | None:
     return lo
 
 
-def mtu_test(host: str = "1.1.1.1", runner=run) -> dict:
-    """Descobre o MTU do caminho. Somente diagnóstico: NÃO altera nada."""
+def mtu_test(host: str = "1.1.1.1", runner=run, on_event=None,
+             cancel_event=None) -> dict:
+    """Descobre o MTU do caminho. Somente diagnóstico: NÃO altera nada.
+
+    on_event(linha) recebe cada tamanho testado ao vivo (v0.5.2);
+    cancel_event interrompe entre probes. Cada probe tem timeout
+    proprio (ping -w 2000 + teto de 6s no runner).
+    """
     host = (host or "").strip() or "1.1.1.1"
-    payload = find_max_payload(lambda p: mtu_probe(host, p, runner))
+    tested = {"n": 0}
+
+    def probe(payload: int) -> bool:
+        tested["n"] += 1
+        ok, reason = mtu_probe_detail(host, payload, runner)
+        if on_event is not None:
+            verdict = {"ok": "passou sem fragmentar ✓",
+                       "fragmentou": "precisaria fragmentar ✗",
+                       "sem-resposta": "sem resposta ✗"}[reason]
+            on_event(f"[{tested['n']}] payload {payload} bytes "
+                     f"(MTU {payload + 28}): {verdict}")
+        return ok
+
+    def should_cancel() -> bool:
+        return bool(cancel_event is not None and cancel_event.is_set())
+
+    payload = find_max_payload(probe, should_cancel=should_cancel)
     if payload is None:
-        return {"host": host, "ok": False,
+        if should_cancel():
+            return {"host": host, "ok": False, "cancelado": True,
+                    "interpretacao": ["Teste de MTU cancelado. "
+                                      "Nada foi alterado no seu PC."]}
+        return {"host": host, "ok": False, "cancelado": False,
                 "interpretacao": ["Não consegui medir: o host pode bloquear ICMP "
                                   "ou o caminho exige MTU muito baixo. "
                                   "Nada foi alterado no seu PC."]}
@@ -789,7 +1001,8 @@ def mtu_test(host: str = "1.1.1.1", runner=run) -> dict:
         notes.append("MTU abaixo do usual: pode ser VPN, túnel ou provedor. "
                      "Só vale mexer com teste A/B e reversão — o GS Boost não "
                      "altera MTU automaticamente.")
-    return {"host": host, "ok": True, "payload_max": payload,
+    return {"host": host, "ok": True, "cancelado": False,
+            "payload_max": payload,
             "mtu_recomendado": mtu, "interpretacao": notes}
 
 
@@ -2154,26 +2367,362 @@ def generate_and_record_key(tipo: str = "cliente", dias: int = 30,
 # Temas dark / white (preferência salva, padrão dark)
 # ---------------------------------------------------------------------------
 
+# Design system (v0.5.2): tokens únicos para dark/white. Bordas neutras
+# sutis (nada de contorno vermelho em tudo), vermelho neon só como
+# destaque (ativo, primário, foco), espaçamento em grade de 4/8.
 THEMES = {
     "dark": {
-        "BG": "#070708", "SIDEBAR": "#0c0c0e", "CARD": "#121215",
-        "CARD_EDGE": "#3a151c", "FG": "#f5ecec", "MUTED": "#a89a9d",
-        "ACCENT": "#ff2a3c", "ACCENT2": "#ff6b4a", "OFF": "#33262a",
-        "NAV_ACTIVE": "#2e1016", "NAV_HOVER": "#1c0d11",
-        "OUTPUT_BG": "#0a0708", "OUTPUT_FG": "#f0d7da",
-        "BTN_BG": "#241116", "BTN_ACTIVE": "#3a1820",
-        "OK": "#2ee66b", "INPUT_BG": "#121215",
+        "BG": "#08080a", "SIDEBAR": "#0d0d10", "CARD": "#131318",
+        "CARD_HOVER": "#17171f", "CARD_EDGE": "#26262e",
+        "BORDER": "#26262e", "BORDER_STRONG": "#363642",
+        "FG": "#f4f4f6", "MUTED": "#a7a7b3", "FAINT": "#6f6f7c",
+        "ACCENT": "#ff2a3c", "ACCENT2": "#ff6b4a",
+        "ACCENT_HOVER": "#ff4256", "ACCENT_PRESSED": "#d81f31",
+        "ACCENT_SOFT": "#2a1218", "OFF": "#2e2e36",
+        "NAV_ACTIVE": "#221016", "NAV_HOVER": "#16161c",
+        "OUTPUT_BG": "#0b0b0e", "OUTPUT_FG": "#e8e8ee",
+        "BTN_BG": "#1a1a21", "BTN_HOVER": "#22222b",
+        "BTN_ACTIVE": "#2a1218",
+        "OK": "#3ddc84", "WARN": "#f5a623",
+        "INPUT_BG": "#101016", "CHIP_BG": "#1c1c24",
+        "SHADOW": "#000000",
     },
     "white": {
-        "BG": "#f4f4f6", "SIDEBAR": "#ffffff", "CARD": "#ffffff",
-        "CARD_EDGE": "#f0c9ce", "FG": "#1b1517", "MUTED": "#6d5f63",
-        "ACCENT": "#e8102a", "ACCENT2": "#ff5a3c", "OFF": "#d8ccd0",
-        "NAV_ACTIVE": "#ffe3e7", "NAV_HOVER": "#fff0f2",
-        "OUTPUT_BG": "#ffffff", "OUTPUT_FG": "#33272b",
-        "BTN_BG": "#ffe3e7", "BTN_ACTIVE": "#ffc9d1",
-        "OK": "#0d9d4c", "INPUT_BG": "#ffffff",
+        "BG": "#f3f3f6", "SIDEBAR": "#ffffff", "CARD": "#ffffff",
+        "CARD_HOVER": "#fbfbfd", "CARD_EDGE": "#e3e3ea",
+        "BORDER": "#e3e3ea", "BORDER_STRONG": "#cfcfda",
+        "FG": "#17171c", "MUTED": "#5f5f6d", "FAINT": "#9a9aa8",
+        "ACCENT": "#e8102a", "ACCENT2": "#ff5a3c",
+        "ACCENT_HOVER": "#f4253f", "ACCENT_PRESSED": "#c20d24",
+        "ACCENT_SOFT": "#ffe9ec", "OFF": "#d6d6de",
+        "NAV_ACTIVE": "#ffe9ec", "NAV_HOVER": "#f3f3f7",
+        "OUTPUT_BG": "#fbfbfd", "OUTPUT_FG": "#26262e",
+        "BTN_BG": "#ffffff", "BTN_HOVER": "#f3f3f7",
+        "BTN_ACTIVE": "#ffe9ec",
+        "OK": "#0d9d4c", "WARN": "#d97706",
+        "INPUT_BG": "#ffffff", "CHIP_BG": "#f0f0f4",
+        "SHADOW": "#d9d9e2",
     },
 }
+
+# Grade de espaçamento e raios do design system.
+SPACE = {"xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24}
+RADIUS = {"sm": 8, "md": 12, "lg": 16, "pill": 999}
+CONTENT_MAX_WIDTH = 980  # sem espaço morto em tela larga
+
+
+def content_width(available: int) -> int:
+    """Largura útil do conteúdo: cresce até o teto e centraliza."""
+    return max(320, min(int(available), CONTENT_MAX_WIDTH))
+
+
+def _blend_hex(color_a: str, color_b: str, fraction: float) -> str:
+    """Mistura duas cores #rrggbb (0 = a, 1 = b)."""
+    fraction = max(0.0, min(1.0, fraction))
+    a = [int(color_a[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(color_b[i:i + 2], 16) for i in (1, 3, 5)]
+    mixed = [round(x + (y - x) * fraction) for x, y in zip(a, b)]
+    return "#" + "".join(f"{value:02x}" for value in mixed)
+
+
+def evidence_tone(evidence: str) -> str:
+    """Tom do chip de evidência: ok | warn | muted."""
+    text = (evidence or "").lower()
+    if text.startswith("alta"):
+        return "ok"
+    if text.startswith("média") or text.startswith("media"):
+        return "warn"
+    return "muted"
+
+
+def _round_rect(canvas, x1, y1, x2, y2, radius, **kwargs):
+    """Retângulo arredondado de verdade (arcos), não polígono suavizado."""
+    radius = max(0, min(radius, (x2 - x1) / 2, (y2 - y1) / 2))
+    points = [
+        x1 + radius, y1, x2 - radius, y1, x2, y1, x2, y1 + radius,
+        x2, y2 - radius, x2, y2, x2 - radius, y2, x1 + radius, y2,
+        x1, y2, x1, y2 - radius, x1, y1 + radius, x1, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, **kwargs)
+
+
+def _chip(canvas, x: int, y: int, text: str, pal: dict,
+          tone: str = "muted", tags: str = "chip") -> int:
+    """Chip pequeno arredondado (evidência/admin/reiniciar).
+    Retorna a largura ocupada."""
+    colors = {
+        "ok": (pal["OK"], _blend_hex(pal["CARD"], pal["OK"], 0.14)),
+        "warn": (pal["WARN"], _blend_hex(pal["CARD"], pal["WARN"], 0.14)),
+        "accent": (pal["ACCENT"], pal["ACCENT_SOFT"]),
+        "muted": (pal["MUTED"], pal["CHIP_BG"]),
+    }
+    fg, bg = colors.get(tone, colors["muted"])
+    font = ("Segoe UI", 8, "bold")
+    width = canvas.create_text(0, -100, text=text, font=font)
+    bbox = canvas.bbox(width)
+    canvas.delete(width)
+    text_w = (bbox[2] - bbox[0]) if bbox else len(text) * 6
+    chip_w = text_w + 16
+    _round_rect(canvas, x, y, x + chip_w, y + 20, 10,
+                fill=bg, outline="", tags=tags)
+    canvas.create_text(x + chip_w / 2, y + 10, text=text, fill=fg,
+                       font=font, tags=tags)
+    return chip_w
+
+
+class _GsButton:
+    """Botão arredondado do design system (primário/secundário/ghost)
+    com hover, pressed e disabled claros. Canvas por baixo, API mínima
+    compatível com o uso atual: pack() e config(state=...)."""
+
+    def __init__(self, parent, pal: dict, text: str, command,
+                 kind: str = "secondary", bg: str | None = None,
+                 font_size: int = 9, padx: int = 16, height: int = 36):
+        import tkinter as tk
+
+        self.pal, self.text, self.command = pal, text, command
+        self.kind = kind if kind in ("primary", "secondary", "ghost") \
+            else "secondary"
+        self.font_size = font_size
+        self.state = "normal"
+        self._hover = False
+        self._pressed = False
+        font = ("Segoe UI", font_size, "bold")
+        probe = tk.Canvas(parent)
+        item = probe.create_text(0, 0, text=text, font=font)
+        bbox = probe.bbox(item)
+        probe.destroy()
+        text_w = (bbox[2] - bbox[0]) if bbox else len(text) * 8
+        self.width = text_w + padx * 2
+        self.height = height
+        self.canvas = tk.Canvas(parent, width=self.width, height=height,
+                                bg=bg or pal["BG"], highlightthickness=0,
+                                cursor="hand2")
+        self.canvas.bind("<Enter>", self._on_enter)
+        self.canvas.bind("<Leave>", self._on_leave)
+        self.canvas.bind("<ButtonPress-1>", self._on_press)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+        self._draw()
+
+    def pack(self, **kwargs) -> None:
+        self.canvas.pack(**kwargs)
+
+    def resize(self, width: int) -> None:
+        self.width = int(width)
+        self.canvas.configure(width=self.width)
+        self._draw()
+
+    def config(self, **kwargs) -> None:
+        if "state" in kwargs:
+            self.state = kwargs["state"]
+            self.canvas.config(
+                cursor="hand2" if self.state == "normal" else "arrow")
+            self._draw()
+
+    configure = config
+
+    def _colors(self) -> tuple[str, str, str]:
+        pal = self.pal
+        if self.state != "normal":
+            if self.kind == "primary":
+                return (_blend_hex(pal["ACCENT"], pal["BG"], 0.55),
+                        "#ffffff", "")
+            return (pal["BTN_BG"], pal["FAINT"], pal["BORDER"])
+        if self.kind == "primary":
+            fill = (pal["ACCENT_PRESSED"] if self._pressed else
+                    pal["ACCENT_HOVER"] if self._hover else pal["ACCENT"])
+            return fill, "#ffffff", ""
+        if self.kind == "ghost":
+            fill = (pal["BTN_ACTIVE"] if self._pressed else
+                    pal["BTN_HOVER"] if self._hover else pal["BG"])
+            return fill, pal["FG"], ""
+        fill = (pal["BTN_ACTIVE"] if self._pressed else
+                pal["BTN_HOVER"] if self._hover else pal["BTN_BG"])
+        return fill, pal["FG"], pal["BORDER"]
+
+    def _draw(self) -> None:
+        canvas = self.canvas
+        canvas.delete("all")
+        fill, fg, outline = self._colors()
+        w, h = self.width, self.height
+        if self.kind == "primary" and self.state == "normal":
+            # leve brilho neon sob o primário
+            _round_rect(canvas, 1, 3, w - 1, h - 1, h // 2,
+                        fill=_blend_hex(self.pal["ACCENT"],
+                                        self.pal["BG"], 0.72), outline="")
+        _round_rect(canvas, 1, 1, w - 1, h - 3, (h - 4) // 2,
+                    fill=fill, outline=outline, width=1)
+        canvas.create_text(w / 2, (h - 2) / 2, text=self.text, fill=fg,
+                           font=("Segoe UI", self.font_size, "bold"))
+
+    def _on_enter(self, _event=None) -> None:
+        self._hover = True
+        self._draw()
+
+    def _on_leave(self, _event=None) -> None:
+        self._hover = False
+        self._pressed = False
+        self._draw()
+
+    def _on_press(self, _event=None) -> None:
+        if self.state == "normal":
+            self._pressed = True
+            self._draw()
+
+    def _on_release(self, _event=None) -> None:
+        was_pressed = self._pressed
+        self._pressed = False
+        self._draw()
+        if was_pressed and self.state == "normal" and self.command:
+            self.command()
+
+
+class _RoundedEntry:
+    """Campo de texto com caixa arredondada e anel de foco no accent.
+    Delega get/insert/delete/bind/focus_set/config para o Entry interno."""
+
+    def __init__(self, parent, pal: dict, width: int = 20,
+                 justify: str = "left", font=("Segoe UI", 10),
+                 bg: str | None = None, height: int = 38):
+        import tkinter as tk
+
+        self.pal = pal
+        self.height = height
+        self._focused = False
+        self._state = "normal"
+        char_w = 8 if "Consolas" in str(font) else 7
+        self.canvas = tk.Canvas(parent, width=width * char_w + 24,
+                                height=height, bg=bg or pal["BG"],
+                                highlightthickness=0)
+        self.entry = tk.Entry(
+            self.canvas, bg=pal["INPUT_BG"], fg=pal["FG"],
+            insertbackground=pal["ACCENT"], relief="flat",
+            justify=justify, font=font, highlightthickness=0,
+            disabledbackground=pal["INPUT_BG"],
+            disabledforeground=pal["FAINT"],
+            readonlybackground=pal["INPUT_BG"])
+        self._window = self.canvas.create_window(
+            12, height / 2, window=self.entry, anchor="w")
+        self.entry.bind("<FocusIn>", self._focus_in)
+        self.entry.bind("<FocusOut>", self._focus_out)
+        self.canvas.bind("<Configure>", self._draw)
+        self._draw()
+
+    def _focus_in(self, _event=None) -> None:
+        self._focused = True
+        self._draw()
+
+    def _focus_out(self, _event=None) -> None:
+        self._focused = False
+        self._draw()
+
+    def _draw(self, _event=None) -> None:
+        canvas = self.canvas
+        w = canvas.winfo_width()
+        if w < 40:
+            w = int(canvas.cget("width"))
+        canvas.delete("box")
+        outline = (self.pal["ACCENT"] if self._focused
+                   else self.pal["BORDER_STRONG"])
+        _round_rect(canvas, 1, 1, w - 1, self.height - 1, 10,
+                    fill=self.pal["INPUT_BG"], outline=outline,
+                    width=1, tags="box")
+        canvas.tag_lower("box")
+        canvas.itemconfigure(self._window, width=max(20, w - 24))
+
+    def pack(self, **kwargs) -> None:
+        self.canvas.pack(**kwargs)
+        self.canvas.after(10, self._draw)
+
+    def config(self, **kwargs) -> None:
+        if "state" in kwargs:
+            self._state = kwargs["state"]
+        self.entry.config(**kwargs)
+        self._draw()
+
+    configure = config
+
+    def get(self) -> str:
+        return self.entry.get()
+
+    def insert(self, index, text: str) -> None:
+        self.entry.insert(index, text)
+
+    def delete(self, first, last=None) -> None:
+        self.entry.delete(first, last)
+
+    def bind(self, sequence, func, add=None) -> None:
+        self.entry.bind(sequence, func, add=add)
+
+    def focus_set(self) -> None:
+        self.entry.focus_set()
+
+
+def _draw_nav_icon(canvas, name: str, cx: int, cy: int, color: str) -> None:
+    """Ícones de linha consistentes da sidebar (sem emoji)."""
+    w = 2
+    if name == "Visão geral":  # casa
+        canvas.create_line(cx - 7, cy + 1, cx, cy - 7, cx + 7, cy + 1,
+                           fill=color, width=w, capstyle="round")
+        canvas.create_line(cx - 5, cy - 1, cx - 5, cy + 7, cx + 5, cy + 7,
+                           cx + 5, cy - 1, fill=color, width=w,
+                           capstyle="round", joinstyle="round")
+    elif name == "Benchmark":  # barras
+        for dx, h in ((-6, 5), (0, 9), (6, 13)):
+            canvas.create_line(cx + dx, cy + 7, cx + dx, cy + 7 - h,
+                               fill=color, width=3, capstyle="round")
+    elif name == "Windows":  # grade de janelas
+        for dx, dy in ((-4, -4), (4, -4), (-4, 4), (4, 4)):
+            canvas.create_rectangle(cx + dx - 3, cy + dy - 3,
+                                    cx + dx + 3, cy + dy + 3,
+                                    outline=color, width=w)
+    elif name == "Registro":  # sliders
+        for dy, knob in ((-5, -2), (0, 3), (5, -4)):
+            canvas.create_line(cx - 7, cy + dy, cx + 7, cy + dy,
+                               fill=color, width=w, capstyle="round")
+            canvas.create_oval(cx + knob - 2.5, cy + dy - 2.5,
+                               cx + knob + 2.5, cy + dy + 2.5,
+                               fill=color, outline="")
+    elif name == "Mouse":
+        canvas.create_oval(cx - 5, cy - 8, cx + 5, cy + 8,
+                           outline=color, width=w)
+        canvas.create_line(cx, cy - 8, cx, cy - 2, fill=color, width=w,
+                           capstyle="round")
+    elif name == "CS2":  # mira
+        canvas.create_oval(cx - 6, cy - 6, cx + 6, cy + 6,
+                           outline=color, width=w)
+        for x1, y1, x2, y2 in ((cx, cy - 9, cx, cy - 4),
+                               (cx, cy + 4, cx, cy + 9),
+                               (cx - 9, cy, cx - 4, cy),
+                               (cx + 4, cy, cx + 9, cy)):
+            canvas.create_line(x1, y1, x2, y2, fill=color, width=w,
+                               capstyle="round")
+        canvas.create_oval(cx - 1.5, cy - 1.5, cx + 1.5, cy + 1.5,
+                           fill=color, outline="")
+    elif name == "Rede":  # wifi
+        for r in (9, 6, 3):
+            canvas.create_arc(cx - r, cy - r + 4, cx + r, cy + r + 4,
+                              start=40, extent=100, style="arc",
+                              outline=color, width=w)
+        canvas.create_oval(cx - 1.5, cy + 5, cx + 1.5, cy + 8,
+                           fill=color, outline="")
+    elif name == "Input Lag":  # relógio/gauge
+        canvas.create_oval(cx - 7, cy - 7, cx + 7, cy + 7,
+                           outline=color, width=w)
+        canvas.create_line(cx, cy, cx, cy - 5, fill=color, width=w,
+                           capstyle="round")
+        canvas.create_line(cx, cy, cx + 4, cy + 2, fill=color, width=w,
+                           capstyle="round")
+    elif name == "Administrador":  # cadeado
+        canvas.create_arc(cx - 5, cy - 9, cx + 5, cy + 3, start=0,
+                          extent=180, style="arc", outline=color, width=w)
+        _round_rect(canvas, cx - 7, cy - 3, cx + 7, cy + 8, 3,
+                    outline=color, width=w)
+        canvas.create_oval(cx - 1.5, cy, cx + 1.5, cy + 3,
+                           fill=color, outline="")
+    else:
+        canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3,
+                           fill=color, outline="")
 
 
 # ---------------------------------------------------------------------------
@@ -2837,15 +3386,12 @@ def _make_titlebar(root, theme_name: str, pal: dict, title: str,
 
 def _theme_switch(parent, theme_name: str, pal: dict, on_toggle,
                   bg: str | None = None):
-    """Chave deslizante de tema: esquerda 🌙 dark, direita ☀ white.
-
-    A bolinha desliza animada ao clicar; ícones desenhados no Canvas
-    (lua/sol) legíveis nos dois temas.
-    """
+    """Chave deslizante de tema: esquerda lua (dark), direita sol
+    (white), no mesmo padrão visual do toggle (v0.5.2)."""
     import tkinter as tk
 
     bg = bg or pal["BG"]
-    canvas = tk.Canvas(parent, width=68, height=32, bg=bg,
+    canvas = tk.Canvas(parent, width=58, height=30, bg=bg,
                        highlightthickness=0, cursor="hand2")
     pos = {"value": theme_switch_position(theme_name), "busy": False}
     label = ("Tema atual: white (claro). Clique para dark."
@@ -2854,49 +3400,51 @@ def _theme_switch(parent, theme_name: str, pal: dict, on_toggle,
 
     def draw() -> None:
         canvas.delete("all")
-        # trilho arredondado
-        canvas.create_polygon(16, 5, 52, 5, 63, 16, 52, 27, 16, 27, 5, 16,
-                              smooth=True, fill=pal["OFF"],
-                              outline=pal["CARD_EDGE"])
-        # lua (esquerda): círculo recortado por outro na cor do trilho
-        canvas.create_oval(10, 9, 24, 23, fill="#ffd166", outline="")
-        canvas.create_oval(15, 7, 27, 21, fill=pal["OFF"], outline="")
-        # sol (direita): círculo + raios
-        cx, cy = 51, 16
-        for dx, dy in ((0, -9), (0, 9), (-9, 0), (9, 0),
-                       (-6, -6), (6, -6), (-6, 6), (6, 6)):
-            canvas.create_line(cx + dx * 0.75, cy + dy * 0.75,
-                               cx + dx, cy + dy, fill="#ffb703", width=2)
-        canvas.create_oval(cx - 5, cy - 5, cx + 5, cy + 5,
-                           fill="#ffb703", outline="")
-        # bolinha
-        x = 16 + pos["value"] * 36
-        canvas.create_oval(x - 11, 5, x + 11, 27, fill=pal["ACCENT"],
-                           outline=pal["ACCENT2"], width=2)
-        if pos["value"] < 0.5:  # lua sobre a bolinha (dark)
-            canvas.create_oval(x - 6, 10, x + 6, 22, fill="#ffffff",
+        # trilho pill discreto, borda neutra
+        _round_rect(canvas, 4, 5, 54, 25, 10, fill=pal["OFF"],
+                    outline=pal["BORDER_STRONG"], width=1)
+        # lua (esquerda) e sol (direita) discretos nas pontas
+        canvas.create_oval(9, 10, 19, 20, fill=pal["FAINT"], outline="")
+        canvas.create_oval(13, 8, 21, 18, fill=pal["OFF"], outline="")
+        cx, cy = 45, 15
+        for dx, dy in ((0, -7), (0, 7), (-7, 0), (7, 0),
+                       (-5, -5), (5, -5), (-5, 5), (5, 5)):
+            canvas.create_line(cx + dx * 0.7, cy + dy * 0.7,
+                               cx + dx, cy + dy, fill=pal["FAINT"], width=2,
+                               capstyle="round")
+        canvas.create_oval(cx - 3.5, cy - 3.5, cx + 3.5, cy + 3.5,
+                           fill=pal["FAINT"], outline="")
+        # bolinha accent com sombra e anel
+        x = 15 + pos["value"] * 28
+        canvas.create_oval(x - 9, 8, x + 9, 26, fill=pal["SHADOW"],
+                           outline="")
+        canvas.create_oval(x - 10, 5, x + 10, 25, fill=pal["ACCENT"],
+                           outline=_blend_hex(pal["ACCENT"], "#ffffff", 0.35),
+                           width=1)
+        if pos["value"] < 0.5:  # lua branca sobre a bolinha (dark)
+            canvas.create_oval(x - 5, 10, x + 5, 20, fill="#ffffff",
                                outline="")
-            canvas.create_oval(x - 1, 8, x + 9, 20, fill=pal["ACCENT"],
+            canvas.create_oval(x - 1, 8, x + 7, 18, fill=pal["ACCENT"],
                                outline="")
-        else:  # sol sobre a bolinha (white)
-            for dx, dy in ((0, -8), (0, 8), (-8, 0), (8, 0),
-                           (-6, -6), (6, -6), (-6, 6), (6, 6)):
-                canvas.create_line(x + dx * 0.7, 16 + dy * 0.7,
-                                   x + dx, 16 + dy, fill="#ffffff", width=2)
-            canvas.create_oval(x - 4, 12, x + 4, 20, fill="#ffffff",
-                               outline="")
+        else:  # sol branco sobre a bolinha (white)
+            for dx, dy in ((0, -7), (0, 7), (-7, 0), (7, 0),
+                           (-5, -5), (5, -5), (-5, 5), (5, 5)):
+                canvas.create_line(x + dx * 0.65, 15 + dy * 0.65,
+                                   x + dx, 15 + dy, fill="#ffffff", width=2,
+                                   capstyle="round")
+            canvas.create_oval(x - 3.5, 11.5, x + 3.5, 18.5,
+                               fill="#ffffff", outline="")
 
     def animate() -> None:
         target = 1.0 - theme_switch_position(theme_name)
-        step = 0.12 if target > pos["value"] else -0.12
-        pos["value"] = min(1.0, max(0.0, pos["value"] + step))
-        draw()
-        if abs(pos["value"] - target) > 0.01:
-            canvas.after(16, animate)
-        else:
+        pos["value"] += (target - pos["value"]) * 0.35
+        if abs(pos["value"] - target) < 0.02:
             pos["value"] = target
             draw()
             canvas.after(60, on_toggle)
+            return
+        draw()
+        canvas.after(16, animate)
 
     def click(_event=None) -> None:
         if not pos["busy"]:
@@ -2904,11 +3452,6 @@ def _theme_switch(parent, theme_name: str, pal: dict, on_toggle,
             animate()
 
     canvas.bind("<Button-1>", click)
-    canvas.bind("<Enter>", lambda _e: canvas.configure(
-        highlightthickness=1, highlightbackground=pal["ACCENT"]))
-    canvas.bind("<Leave>", lambda _e: canvas.configure(highlightthickness=0))
-    # rótulo acessível discreto (lido por leitores de tela via título da
-    # janela não; fica como texto mínimo ao lado, sem poluir o visual)
     canvas.tooltip_text = label  # type: ignore[attr-defined]
     draw()
     return canvas
@@ -2971,13 +3514,12 @@ class _LoadingIndicator:
                                style="arc", outline=pal["ACCENT"], width=5)
         self.angle = (self.angle - 14) % 360
         self.bar.delete("all")
-        self.bar.create_polygon(4, 1, 256, 1, 259, 4, 256, 7, 4, 7, 1, 4,
-                                smooth=True, fill=pal["OFF"], outline="")
+        _round_rect(self.bar, 1, 1, 259, 7, 3, fill=pal["OFF"], outline="")
         x = -70 + (self.offset % 330)
-        self.bar.create_polygon(max(2, x), 1, min(258, x + 70), 1,
-                                min(259, x + 73), 4, min(258, x + 70), 7,
-                                max(2, x), 7, max(1, x - 3), 4,
-                                smooth=True, fill=pal["ACCENT"], outline="")
+        x1, x2 = max(1, x), min(259, x + 70)
+        if x2 > x1 + 4:
+            _round_rect(self.bar, x1, 1, x2, 7, 3, fill=pal["ACCENT"],
+                        outline="")
         self.offset += 9
         try:
             self._after_id = self.canvas.after(30, self._tick)
@@ -3006,13 +3548,15 @@ def _compact_root(theme_name: str, title: str,
 def _logo_block(parent, pal: dict, bg: str, subtitle: str) -> None:
     import tkinter as tk
 
-    logo = tk.Canvas(parent, width=84, height=84, bg=bg,
+    logo = tk.Canvas(parent, width=88, height=88, bg=bg,
                      highlightthickness=0)
-    logo.pack(pady=(14, 2))
-    logo.create_polygon(14, 4, 70, 4, 80, 14, 80, 70, 70, 80, 14, 80,
-                        4, 70, 4, 14, smooth=True, fill="#0a0a0c",
-                        outline=pal["ACCENT"], width=2)
-    logo.create_text(42, 44, text="GS", font=("Segoe UI", 30, "bold"),
+    logo.pack(pady=(16, 4))
+    # brilho discreto + caixa arredondada com borda accent suave
+    _round_rect(logo, 10, 10, 78, 78, 20,
+                fill=_blend_hex(pal["ACCENT"], bg, 0.82), outline="")
+    _round_rect(logo, 8, 6, 80, 78, 20, fill="#0a0a0c",
+                outline=_blend_hex(pal["ACCENT"], bg, 0.35), width=1)
+    logo.create_text(44, 44, text="GS", font=("Segoe UI", 29, "bold"),
                      fill=pal["ACCENT"])
     tk.Label(parent, text=APP_NAME.upper(),
              font=("Segoe UI", 17, "bold"), fg=pal["FG"], bg=bg).pack()
@@ -3059,15 +3603,9 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
                  wraplength=340, justify="center").pack(padx=30,
                                                         pady=(10, 10))
 
-    key_entry = tk.Entry(root, width=34, bg=pal["INPUT_BG"], fg=FG,
-                         insertbackground=ACCENT, relief="flat",
-                         justify="center", font=("Consolas", 11),
-                         highlightthickness=1,
-                         highlightbackground=pal["CARD_EDGE"],
-                         highlightcolor=ACCENT,
-                         disabledbackground=pal["INPUT_BG"],
-                         disabledforeground=MUTED)
-    key_entry.pack(ipady=9, padx=34, pady=(18, 0), fill="x")
+    key_entry = _RoundedEntry(root, pal, width=34, justify="center",
+                              font=("Consolas", 11), bg=BG, height=42)
+    key_entry.pack(padx=34, pady=(18, 0), fill="x")
     key_entry.focus_set()
 
     message = tk.Label(root, text="", font=("Segoe UI", 9), fg=ACCENT,
@@ -3138,12 +3676,11 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
         threading.Thread(target=worker, daemon=True).start()
         root.after(50, poll)
 
-    activate_btn = tk.Button(
-        root, text="Ativar", command=do_activate, bg=ACCENT, fg="#ffffff",
-        activebackground=ACCENT2, activeforeground="#ffffff",
-        disabledforeground="#ffd7db", relief="flat", padx=22, pady=9,
-        cursor="hand2", font=("Segoe UI", 11, "bold"))
-    activate_btn.pack(pady=(6, 2), padx=34, fill="x")
+    activate_btn = _GsButton(root, pal, "Ativar", do_activate,
+                             kind="primary", bg=BG, font_size=11,
+                             height=44)
+    activate_btn.resize(352)
+    activate_btn.pack(pady=(8, 2), padx=34)
     key_entry.bind("<Return>", lambda _e: do_activate())
 
     def do_request_key() -> None:
@@ -3151,12 +3688,11 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
         if action == "warn":
             message.config(text=payload)
 
-    request_btn = tk.Button(
-        root, text="Solicite sua key", command=do_request_key,
-        bg=pal["BTN_BG"], fg=FG, activebackground=pal["BTN_ACTIVE"],
-        activeforeground=FG, disabledforeground=MUTED, relief="flat",
-        padx=22, pady=8, cursor="hand2", font=("Segoe UI", 10, "bold"))
-    request_btn.pack(pady=(6, 2), padx=34, fill="x")
+    request_btn = _GsButton(root, pal, "Solicite sua key", do_request_key,
+                            kind="secondary", bg=BG, font_size=10,
+                            height=42)
+    request_btn.resize(352)
+    request_btn.pack(pady=(8, 2), padx=34)
     root.mainloop()
     return result["kind"], result["theme"]
 
@@ -3273,37 +3809,48 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     # ---- cabeçalho ----
     header = tk.Frame(root, bg=BG)
-    header.pack(fill="x", padx=18, pady=(14, 4))
-    tk.Label(header, text="⚡", font=("Segoe UI", 20, "bold"),
-             fg=ACCENT, bg=BG).pack(side="left")
+    header.pack(fill="x", padx=20, pady=(16, 6))
+    logo_img = tk.PhotoImage(data=ICON_PNG_B64[32])
+    logo_label = tk.Label(header, image=logo_img, bg=BG)
+    logo_label.image = logo_img  # type: ignore[attr-defined]
+    _GS_IMAGE_REFS.append(logo_img)
+    logo_label.pack(side="left")
     title_box = tk.Frame(header, bg=BG)
-    title_box.pack(side="left", padx=6)
+    title_box.pack(side="left", padx=10)
     tk.Label(title_box, text=APP_NAME.upper(), font=("Segoe UI", 17, "bold"),
              fg=FG, bg=BG).pack(anchor="w")
     tk.Label(title_box, text="Diagnóstico primeiro · otimização transparente",
-             font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(anchor="w")
-    tk.Label(header, text=f"v{VERSION}", font=("Segoe UI", 10, "bold"),
-             fg=ACCENT2, bg=CARD, padx=10, pady=4).pack(side="right")
-    tk.Label(header, text="🔑 " + license_label(lic_status),
-             font=("Segoe UI", 9, "bold"), fg=MUTED, bg=BG).pack(
-                 side="right", padx=10)
+             font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(anchor="w", pady=(1, 0))
+
+    def header_chip(text: str, tone: str) -> None:
+        chip_canvas = tk.Canvas(header, width=10, height=28, bg=BG,
+                                highlightthickness=0)
+        width = _chip(chip_canvas, 1, 4, text, pal, tone=tone)
+        chip_canvas.configure(width=width + 2)
+        chip_canvas.pack(side="right", padx=(6, 0), pady=6)
+
+    header_chip(f"v{VERSION}", "accent")
+    header_chip(license_label(lic_status), "muted")
 
     if not custom_chrome:  # fallback nativo: switch fica no cabeçalho
         _theme_switch(header, theme_name, pal, toggle_theme).pack(
             side="right", padx=4)
     status = tk.Label(root, text="Pronto.", font=("Segoe UI", 9),
                       fg=MUTED, bg=BG)
-    status.pack(side="bottom", anchor="w", padx=18, pady=(2, 10))
+    status.pack(side="bottom", anchor="w", padx=20, pady=(2, 10))
 
     body = tk.Frame(root, bg=BG)
-    body.pack(fill="both", expand=True, padx=12, pady=6)
+    body.pack(fill="both", expand=True, padx=16, pady=8)
 
     # ---- barra lateral ----
-    sidebar = tk.Frame(body, bg=SIDEBAR, width=196)
-    sidebar.pack(side="left", fill="y", padx=(0, 10))
+    sidebar = tk.Frame(body, bg=SIDEBAR, width=208,
+                       highlightthickness=1,
+                       highlightbackground=pal["BORDER"])
+    sidebar.pack(side="left", fill="y", padx=(0, 16))
     sidebar.pack_propagate(False)
     tk.Label(sidebar, text="MENU", font=("Segoe UI", 8, "bold"),
-             fg=MUTED, bg=SIDEBAR).pack(anchor="w", padx=16, pady=(14, 6))
+             fg=pal["FAINT"], bg=SIDEBAR).pack(anchor="w", padx=18,
+                                               pady=(16, 8))
 
     content = tk.Frame(body, bg=BG)
     content.pack(side="left", fill="both", expand=True)
@@ -3325,19 +3872,15 @@ def _launch_gui_once(theme_name: str) -> str | None:
     def page_message(key: str, text: str) -> None:
         """Feedback curto na própria página (sem painel tipo cmd);
         o detalhe completo fica no log do Administrador."""
-        label = page_status.get(key)
-        if label is not None:
-            label.config(text=text)
+        box = page_status.get(key)
+        if box is not None:
+            box.set_text(text)
         status.config(text=text[:110])
 
     def add_page_status(frame: tk.Frame, key: str) -> None:
-        label = tk.Label(frame, text="Pronto. O detalhe de cada ação fica "
-                                     "no log do Administrador.",
-                         font=("Segoe UI", 9), fg=FG,
-                         bg=CARD, padx=12, pady=8, wraplength=720,
-                         justify="left", anchor="w")
-        label.pack(fill="x", padx=4, pady=(2, 6))
-        page_status[key] = label
+        box = rounded_box(frame, "Pronto. O detalhe de cada ação fica "
+                                 "no log do Administrador.")
+        page_status[key] = box
 
     def toggle_state(tweak_id: str, default: bool = False) -> bool:
         instances = toggles.get(tweak_id) or []
@@ -3352,35 +3895,92 @@ def _launch_gui_once(theme_name: str) -> str | None:
         for callback in state_change_callbacks:
             callback()
 
-    def rounded_card(parent: tk.Frame, height: int = 76) -> tk.Canvas:
-        canvas = tk.Canvas(parent, height=height, bg=BG, highlightthickness=0)
-        canvas.pack(fill="x", padx=4, pady=5)
+    def rounded_box(parent: tk.Frame, text: str, fg: str | None = None,
+                    bold: bool = False):
+        """Caixa de aviso/status arredondada, altura conforme o texto."""
+        state = {"text": text}
+        canvas = tk.Canvas(parent, height=44, bg=BG, highlightthickness=0)
+        canvas.pack(fill="x", padx=4, pady=4)
+
+        def draw(_event=None) -> None:
+            canvas.delete("all")
+            w = canvas.winfo_width()
+            if w < 60:
+                return
+            font = ("Segoe UI", 9, "bold" if bold else "normal")
+            probe = canvas.create_text(16, 0, anchor="nw", text=state["text"],
+                                       font=font, width=w - 32)
+            bbox = canvas.bbox(probe)
+            canvas.delete(probe)
+            text_h = (bbox[3] - bbox[1]) if bbox else 16
+            height = max(40, text_h + 24)
+            if int(canvas.cget("height")) != height:
+                canvas.configure(height=height)
+            _round_rect(canvas, 1, 1, w - 1, height - 1, RADIUS["md"],
+                        fill=CARD, outline=pal["BORDER"], width=1)
+            canvas.create_text(16, height / 2, anchor="w",
+                               text=state["text"], fill=fg or FG,
+                               font=font, width=w - 32)
+
+        canvas.bind("<Configure>", draw)
+
+        class _Box:
+            def set_text(self, value: str) -> None:
+                state["text"] = value
+                draw()
+
+        return _Box()
+
+    def rounded_card(parent: tk.Frame, height: int = 80) -> tk.Canvas:
+        """Card compacto: borda neutra sutil, elevação discreta."""
+        canvas = tk.Canvas(parent, height=height, bg=BG,
+                           highlightthickness=0)
+        canvas.pack(fill="x", padx=4, pady=4)
+        canvas._card_height = height  # type: ignore[attr-defined]
+        canvas._card_active = False  # type: ignore[attr-defined]
 
         def draw(_event=None) -> None:
             canvas.delete("card")
             w = canvas.winfo_width()
-            if w < 40:
+            if w < 60:
                 return
-            r = 14
-            # retângulo arredondado via polígono suavizado
-            canvas.create_polygon(
-                r, 1, w - r, 1, w - 1, r, w - 1, height - r, w - r, height - 1,
-                r, height - 1, 1, height - r, 1, r,
-                smooth=True, fill=CARD, outline=CARD_EDGE, width=1, tags="card")
+            h = canvas._card_height  # type: ignore[attr-defined]
+            # sombra discreta + superficie + borda neutra
+            _round_rect(canvas, 2, 3, w - 1, h - 1, RADIUS["lg"],
+                        fill=pal["SHADOW"], outline="", tags="card")
+            _round_rect(canvas, 1, 1, w - 2, h - 3, RADIUS["lg"],
+                        fill=CARD, outline=pal["BORDER"], width=1,
+                        tags="card")
+            if canvas._card_active:  # type: ignore[attr-defined]
+                _round_rect(canvas, 1, 14, 5, h - 17, 2, fill=ACCENT,
+                            outline="", tags="card")
             canvas.tag_lower("card")
 
+        canvas._draw_card = draw  # type: ignore[attr-defined]
         canvas.bind("<Configure>", draw)
         return canvas
 
+    page_outers: dict[str, tk.Frame] = {}
+
     def make_page(name: str) -> tk.Frame:
-        frame = tk.Frame(content, bg=BG)
+        outer = tk.Frame(content, bg=BG)
+        frame = tk.Frame(outer, bg=BG)
+        frame.place(x=0, y=0, relheight=1.0, width=760)
+
+        def fit_column(event, f=frame) -> None:
+            width = content_width(event.width)
+            f.place_configure(x=max(0, (event.width - width) // 2),
+                              width=width)
+
+        outer.bind("<Configure>", fit_column)
         pages[name] = frame
+        page_outers[name] = outer
         return frame
 
     def select_page(name: str) -> None:
-        for key, frame in pages.items():
-            frame.pack_forget()
-        pages[name].pack(fill="both", expand=True)
+        for key, outer in page_outers.items():
+            outer.pack_forget()
+        page_outers[name].pack(fill="both", expand=True)
         for key, canvas in nav_buttons.items():
             draw_nav(canvas, key, active=(key == name),
                      hover=getattr(canvas, "_hover", False))
@@ -3388,28 +3988,23 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     def draw_nav(canvas: tk.Canvas, name: str, active: bool, hover: bool) -> None:
         canvas.delete("all")
-        w, h = 172, 40
+        w, h = 176, 42
         fill = NAV_ACTIVE if active else (NAV_HOVER if hover else SIDEBAR)
-        r = 10
-        canvas.create_polygon(r, 1, w - r, 1, w - 1, r, w - 1, h - r,
-                              w - r, h - 1, r, h - 1, 1, h - r, 1, r,
-                              smooth=True, fill=fill, outline="")
+        _round_rect(canvas, 1, 1, w - 1, h - 1, 10, fill=fill,
+                    outline=pal["BORDER"] if active else "")
         if active:
-            canvas.create_rectangle(0, 8, 3, h - 8, fill=ACCENT, outline="")
-        icons = {"Visão geral": "◉", "Benchmark": "📊", "Windows": "▦", "Registro": "⌘",
-                 "Mouse": "◎", "CS2": "🎯", "Rede": "🌐", "Input Lag": "⏱",
-                 "Administrador": "🔒"}
-        canvas.create_text(16, h // 2, text=icons.get(name, "•"), anchor="w",
-                           fill=ACCENT if active else MUTED,
-                           font=("Segoe UI", 11, "bold"))
-        canvas.create_text(42, h // 2, text=name, anchor="w",
+            _round_rect(canvas, 6, 12, 9, h - 12, 2, fill=ACCENT, outline="")
+        _draw_nav_icon(canvas, name, 30, h // 2,
+                       ACCENT if active else MUTED)
+        canvas.create_text(52, h // 2, text=name, anchor="w",
                            fill=FG if active else MUTED,
-                           font=("Segoe UI", 10, "bold" if active else "normal"))
+                           font=("Segoe UI", 10,
+                                 "bold" if active else "normal"))
 
     def add_nav(name: str) -> None:
-        canvas = tk.Canvas(sidebar, width=172, height=40, bg=SIDEBAR,
+        canvas = tk.Canvas(sidebar, width=176, height=42, bg=SIDEBAR,
                            highlightthickness=0, cursor="hand2")
-        canvas.pack(padx=12, pady=2)
+        canvas.pack(padx=14, pady=2)
         canvas._hover = False  # type: ignore[attr-defined]
         nav_buttons[name] = canvas
         draw_nav(canvas, name, active=False, hover=False)
@@ -3425,8 +4020,11 @@ def _launch_gui_once(theme_name: str) -> str | None:
         """Página com rolagem vertical (conteúdo mais alto que a janela)."""
         outer = make_page(name)
         canvas = tk.Canvas(outer, bg=BG, highlightthickness=0)
-        scrollbar = tk.Scrollbar(outer, orient="vertical",
-                                 command=canvas.yview)
+        scrollbar = tk.Scrollbar(
+            outer, orient="vertical", command=canvas.yview, width=10,
+            bg=pal["OFF"], troughcolor=BG,
+            activebackground=pal["BORDER_STRONG"], relief="flat",
+            highlightthickness=0, borderwidth=0)
         canvas.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
@@ -3434,8 +4032,12 @@ def _launch_gui_once(theme_name: str) -> str | None:
         window = canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(
             scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(
-            window, width=e.width))
+        def fit_width(event) -> None:
+            width = content_width(event.width - 8)
+            canvas.coords(window, max(0, (event.width - width) // 2), 0)
+            canvas.itemconfigure(window, width=width)
+
+        canvas.bind("<Configure>", fit_width)
         canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(
             int(-e.delta / 120), "units") if pages[name].winfo_ismapped()
             else None)
@@ -3464,24 +4066,26 @@ def _launch_gui_once(theme_name: str) -> str | None:
         root.after(120, poll)
 
     def add_output(frame: tk.Frame, key: str, height: int = 9) -> None:
+        box = tk.Frame(frame, bg=OUTPUT_BG, highlightthickness=1,
+                       highlightbackground=pal["BORDER"])
+        box.pack(fill="both", expand=True, padx=4, pady=6)
         out = scrolledtext.ScrolledText(
-            frame, height=height, bg=OUTPUT_BG, fg=OUTPUT_FG,
-            font=("Consolas", 9), relief="flat", insertbackground=ACCENT)
-        out.pack(fill="both", expand=True, padx=4, pady=6)
+            box, height=height, bg=OUTPUT_BG, fg=OUTPUT_FG,
+            font=("Consolas", 9), relief="flat", insertbackground=ACCENT,
+            padx=12, pady=10, borderwidth=0)
+        out.pack(fill="both", expand=True)
         outputs[key] = out
 
-    def btn(parent: tk.Frame, text: str, command, primary: bool = False) -> None:
-        tk.Button(parent, text=text, command=command,
-                  bg=ACCENT if primary else BTN_BG,
-                  fg="#ffffff" if primary else FG,
-                  activebackground=ACCENT2 if primary else BTN_ACTIVE,
-                  activeforeground="#ffffff",
-                  relief="flat", padx=14, pady=7, cursor="hand2",
-                  font=("Segoe UI", 9, "bold")).pack(side="left", padx=4)
+    def btn(parent: tk.Frame, text: str, command,
+            primary: bool = False, ghost: bool = False) -> _GsButton:
+        kind = "primary" if primary else ("ghost" if ghost else "secondary")
+        button = _GsButton(parent, pal, text, command, kind=kind, bg=BG)
+        button.pack(side="left", padx=4)
+        return button
 
-    # ---- toggle switch animado ----
+    # ---- toggle switch animado (design system v0.5.2) ----
     class Toggle:
-        W, H = 52, 28
+        W, H = 46, 26
 
         def __init__(self, parent: tk.Canvas, x: int, y: int,
                      initial: bool, on_change) -> None:
@@ -3497,29 +4101,47 @@ def _launch_gui_once(theme_name: str) -> str | None:
             c = self.canvas
             c.delete("toggle")
             x, y, w, h = self.x, self.y, self.W, self.H
-            track = ACCENT if self.pos > 0.5 else OFF
-            c.create_oval(x, y, x + h, y + h, fill=track, outline="", tags="toggle")
-            c.create_oval(x + w - h, y, x + w, y + h, fill=track, outline="",
-                          tags="toggle")
-            c.create_rectangle(x + h // 2, y, x + w - h // 2, y + h,
-                               fill=track, outline="", tags="toggle")
-            knob_x = x + 3 + self.pos * (w - h)
-            c.create_oval(knob_x, y + 3, knob_x + h - 6, y + h - 3,
-                          fill="#ffffff", outline="", tags="toggle")
-            c.create_text(x - 8, y + h // 2, anchor="e",
+            on = self.pos > 0.5
+            # brilho neon discreto quando ligado
+            if on:
+                _round_rect(c, x - 3, y - 3, x + w + 3, y + h + 3, 16,
+                            fill=_blend_hex(ACCENT, CARD, 0.78),
+                            outline="", tags="toggle")
+            track = (_blend_hex(pal["OFF"], ACCENT, self.pos)
+                     if self.pos not in (0.0, 1.0)
+                     else (ACCENT if on else pal["OFF"]))
+            _round_rect(c, x, y, x + w, y + h, h // 2, fill=track,
+                        outline="" if on else pal["BORDER_STRONG"],
+                        width=1, tags="toggle")
+            # bolinha com sombra e anel
+            knob_x = x + 4 + self.pos * (w - h + 2)
+            c.create_oval(knob_x, y + 5, knob_x + h - 8, y + h - 2,
+                          fill=pal["SHADOW"], outline="", tags="toggle")
+            c.create_oval(knob_x, y + 4, knob_x + h - 8, y + h - 4,
+                          fill="#ffffff",
+                          outline=(_blend_hex("#ffffff", track, 0.25)
+                                   if on else pal["BORDER_STRONG"]),
+                          width=1, tags="toggle")
+            c.create_text(x - 10, y + h // 2, anchor="e",
                           text="ON" if self.state else "OFF",
-                          fill=ACCENT if self.state else MUTED,
+                          fill=ACCENT if self.state else pal["FAINT"],
                           font=("Segoe UI", 8, "bold"), tags="toggle")
 
         def _animate(self, target: float) -> None:
-            step = 0.18 if target > self.pos else -0.18
-            self.pos = min(1.0, max(0.0, self.pos + step))
+            self.pos += (target - self.pos) * 0.35
+            if abs(self.pos - target) < 0.02:
+                self.pos = target
+                self.draw()
+                return
             self.draw()
-            if abs(self.pos - target) > 0.01:
-                self.canvas.after(16, lambda: self._animate(target))
+            self.canvas.after(16, lambda: self._animate(target))
 
         def set_state(self, value: bool, animate: bool = True) -> None:
             self.state = bool(value)
+            # faixa accent do card acompanha mesmo vindo de outra pagina
+            if hasattr(self.canvas, "_draw_card"):
+                self.canvas._card_active = self.state  # type: ignore[attr-defined]
+                self.canvas._draw_card()  # type: ignore[attr-defined]
             if animate:
                 self._animate(1.0 if value else 0.0)
             else:
@@ -3539,21 +4161,33 @@ def _launch_gui_once(theme_name: str) -> str | None:
             if not ok:
                 self.set_state(not new_value)
 
+    def _card_content(card: tk.Canvas, title: str, description: str,
+                      chips: list[tuple[str, str]]) -> None:
+        """Titulo + descricao + chips, redesenhados na largura real."""
+        card.delete("content")
+        w = card.winfo_width()
+        if w < 120:
+            return
+        text_w = max(240, w - 170)
+        card.create_text(20, 14, anchor="nw", text=title, fill=FG,
+                         font=("Segoe UI", 10, "bold"), tags="content")
+        card.create_text(20, 36, anchor="nw", text=description,
+                         fill=MUTED, font=("Segoe UI", 9), width=text_w,
+                         tags="content")
+        x = 20
+        for text, tone in chips:
+            x += _chip(card, x, 58, text, pal, tone=tone,
+                       tags="content") + 6
+
     def tweak_card(frame: tk.Frame, tweak: Tweak, key: str,
                    description: str | None = None) -> None:
-        card = rounded_card(frame, height=84)
-        tags = tweak.evidence
+        card = rounded_card(frame, height=90)
+        chips = [(f"evidência: {tweak.evidence}",
+                  evidence_tone(tweak.evidence))]
         if tweak.needs_admin:
-            tags += " · admin"
+            chips.append(("admin", "muted"))
         if tweak.needs_reboot:
-            tags += " · reiniciar"
-        card.create_text(18, 16, anchor="nw", text=tweak.title, fill=FG,
-                         font=("Segoe UI", 10, "bold"))
-        card.create_text(18, 38, anchor="nw",
-                         text=description or tweak.description,
-                         fill=MUTED, font=("Segoe UI", 8), width=560)
-        card.create_text(18, 66, anchor="nw", text=f"evidência: {tags}",
-                         fill=ACCENT2, font=("Segoe UI", 8, "bold"))
+            chips.append(("reiniciar", "muted"))
         instance: dict[str, Any] = {}
 
         def on_change(enabled: bool) -> bool:
@@ -3563,6 +4197,12 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 return False
             set_tweak(tweak.id, enabled)
             sync_toggles(tweak.id, enabled, source=instance.get("toggle"))
+            card._card_active = enabled  # type: ignore[attr-defined]
+            card._draw_card()  # type: ignore[attr-defined]
+            _card_content(card, tweak.title,
+                          description or tweak.description, chips)
+            if "toggle" in instance:
+                instance["toggle"].draw()
             msg = (f"{'Ligado' if enabled else 'Desligado'}: {tweak.title}."
                    + (" Reinicie o PC para valer."
                       if tweak.needs_reboot else "")
@@ -3573,17 +4213,23 @@ def _launch_gui_once(theme_name: str) -> str | None:
             return True
 
         def place_toggle(_event=None) -> None:
+            _card_content(card, tweak.title,
+                          description or tweak.description, chips)
             if "toggle" in instance:
                 t = instance["toggle"]
-                t.x = max(620, card.winfo_width() - 84)
+                t.x = max(300, card.winfo_width() - 78)
                 t.draw()
             else:
                 existing = toggles.get(tweak.id) or []
                 initial = (existing[0].state if existing else
                            tweak_is_active(tweak) if IS_WINDOWS
                            else tweak.default)
+                card._card_active = bool(initial)  # type: ignore[attr-defined]
+                card._draw_card()  # type: ignore[attr-defined]
+                _card_content(card, tweak.title,
+                              description or tweak.description, chips)
                 toggle = Toggle(
-                    card, max(620, card.winfo_width() - 84), 28,
+                    card, max(300, card.winfo_width() - 78), 30,
                     initial, on_change)
                 instance["toggle"] = toggle
                 toggles.setdefault(tweak.id, []).append(toggle)
@@ -3592,23 +4238,23 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     def power_card(frame: tk.Frame, key: str,
                    description: str | None = None) -> None:
-        card = rounded_card(frame, height=84)
-        card.create_text(18, 16, anchor="nw",
-                         text="Plano de energia: Desempenho Máximo", fill=FG,
-                         font=("Segoe UI", 10, "bold"))
-        card.create_text(18, 38, anchor="nw", width=560, fill=MUTED,
-                         font=("Segoe UI", 8),
-                         text=description or
-                         "Reduz economia de energia da CPU. Pode aumentar "
-                         "consumo/temperatura em idle.")
-        card.create_text(18, 66, anchor="nw", text="evidência: média",
-                         fill=ACCENT2, font=("Segoe UI", 8, "bold"))
+        card = rounded_card(frame, height=90)
+        title = "Plano de energia: Desempenho Máximo"
+        desc = (description or
+                "Reduz economia de energia da CPU. Pode aumentar "
+                "consumo/temperatura em idle.")
+        chips = [("evidência: média", "warn")]
         instance: dict[str, Any] = {}
 
         def power_change(enabled: bool) -> bool:
             set_power_plan(enabled)
             sync_toggles("power_plan", enabled,
                          source=instance.get("toggle"))
+            card._card_active = enabled  # type: ignore[attr-defined]
+            card._draw_card()  # type: ignore[attr-defined]
+            _card_content(card, title, desc, chips)
+            if "toggle" in instance:
+                instance["toggle"].draw()
             page_message(key, f"{'Ligado' if enabled else 'Desligado'}: "
                               "plano de energia Desempenho Máximo. "
                               "Detalhes no log do Administrador.")
@@ -3617,16 +4263,20 @@ def _launch_gui_once(theme_name: str) -> str | None:
             return True
 
         def place_power(_event=None) -> None:
+            _card_content(card, title, desc, chips)
             if "toggle" in instance:
                 t = instance["toggle"]
-                t.x = max(620, card.winfo_width() - 84)
+                t.x = max(300, card.winfo_width() - 78)
                 t.draw()
             else:
                 existing = toggles.get("power_plan") or []
                 initial = (existing[0].state if existing else
                            power_plan_is_active() if IS_WINDOWS else True)
+                card._card_active = bool(initial)  # type: ignore[attr-defined]
+                card._draw_card()  # type: ignore[attr-defined]
+                _card_content(card, title, desc, chips)
                 toggle = Toggle(
-                    card, max(620, card.winfo_width() - 84), 28,
+                    card, max(300, card.winfo_width() - 78), 30,
                     initial, power_change)
                 instance["toggle"] = toggle
                 toggles.setdefault("power_plan", []).append(toggle)
@@ -3635,11 +4285,11 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     def category_page(name: str, key: str, intro: str | None = None) -> list[str]:
         frame = make_page(name)
-        tk.Label(frame, text=name, font=("Segoe UI", 15, "bold"),
+        tk.Label(frame, text=name, font=("Segoe UI", 16, "bold"),
                  fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
         if intro:
             tk.Label(frame, text=intro, font=("Segoe UI", 9), fg=MUTED, bg=BG,
-                     wraplength=720, justify="left").pack(anchor="w", padx=6,
+                     wraplength=660, justify="left").pack(anchor="w", padx=6,
                                                           pady=(0, 6))
         ids = []
         for tweak in all_tweaks():
@@ -3693,7 +4343,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     # ---- Visão geral: infos do PC + checklist ✓/✗/? ----
     frame = scrollable_page("Visão geral")
-    tk.Label(frame, text="Visão geral", font=("Segoe UI", 15, "bold"),
+    tk.Label(frame, text="Visão geral", font=("Segoe UI", 16, "bold"),
              fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
     summary_label = tk.Label(frame, text="Lendo informações do PC…",
                              font=("Segoe UI", 11, "bold"), fg=FG, bg=BG)
@@ -3707,17 +4357,18 @@ def _launch_gui_once(theme_name: str) -> str | None:
         w = progress.winfo_width()
         if w < 40:
             return
-        progress.create_rectangle(0, 2, w, 12, fill=OFF, outline="")
-        fill_w = int(w * max(0.0, min(1.0, progress_state["fracao"])))
-        if fill_w:
-            progress.create_rectangle(0, 2, fill_w, 12, fill=ACCENT, outline="")
+        _round_rect(progress, 1, 2, w - 1, 12, 5, fill=OFF, outline="")
+        fill_w = int((w - 2) * max(0.0, min(1.0, progress_state["fracao"])))
+        if fill_w > 8:
+            _round_rect(progress, 1, 2, 1 + fill_w, 12, 5,
+                        fill=ACCENT, outline="")
+            _round_rect(progress, 1, 2, 1 + fill_w, 7, 3,
+                        fill=_blend_hex(ACCENT, "#ffffff", 0.25), outline="")
 
     progress.bind("<Configure>", draw_progress)
-    tk.Label(frame, text=max_perf_result["mensagem"],
-             font=("Segoe UI", 10, "bold"),
-             fg=OK if max_perf_result.get("ativo") else ACCENT2, bg=CARD,
-             padx=12, pady=8, wraplength=720, justify="left",
-             anchor="w").pack(fill="x", padx=4, pady=(0, 6))
+    rounded_box(frame, max_perf_result["mensagem"],
+                fg=OK if max_perf_result.get("ativo") else pal["WARN"],
+                bold=True)
     info_label = tk.Label(frame, text="", font=("Segoe UI", 10), fg=FG, bg=BG,
                           justify="left")
     info_label.pack(anchor="w", padx=10, pady=4)
@@ -3772,17 +4423,30 @@ def _launch_gui_once(theme_name: str) -> str | None:
                    "unknown": ("?", MUTED)}
         for item in items:
             symbol, color = symbols[item["status"]]
-            row = tk.Canvas(checklist_box, height=34, bg=CARD,
-                            highlightthickness=1, highlightbackground=CARD_EDGE,
-                            cursor="hand2")
-            row.pack(fill="x", padx=4, pady=2)
-            row.create_text(16, 17, text=symbol, fill=color,
-                            font=("Segoe UI", 13, "bold"))
-            row.create_text(38, 17, anchor="w", text=item["titulo"], fill=FG,
-                            font=("Segoe UI", 9, "bold"))
-            if item["detalhe"]:
-                row.create_text(760, 17, anchor="e", text=item["detalhe"],
-                                fill=MUTED, font=("Segoe UI", 8))
+            row = tk.Canvas(checklist_box, height=40, bg=BG,
+                            highlightthickness=0, cursor="hand2")
+            row.pack(fill="x", padx=4, pady=3)
+
+            def draw_row(_event=None, r=row, it=item, sym=symbol,
+                         col=color) -> None:
+                r.delete("all")
+                w = r.winfo_width()
+                if w < 80:
+                    return
+                _round_rect(r, 1, 1, w - 1, 39, RADIUS["md"], fill=CARD,
+                            outline=pal["BORDER"], width=1)
+                r.create_oval(12, 9, 34, 31,
+                              fill=_blend_hex(CARD, col, 0.16), outline="")
+                r.create_text(23, 20, text=sym, fill=col,
+                              font=("Segoe UI", 11, "bold"))
+                r.create_text(46, 20, anchor="w", text=it["titulo"],
+                              fill=FG, font=("Segoe UI", 9, "bold"))
+                if it["detalhe"]:
+                    r.create_text(w - 16, 20, anchor="e",
+                                  text=it["detalhe"], fill=MUTED,
+                                  font=("Segoe UI", 8))
+
+            row.bind("<Configure>", draw_row)
             row.bind("<Button-1>",
                      lambda _e, p=item["pagina"]: select_page(p))
         for child in notices_box.winfo_children():
@@ -3790,15 +4454,11 @@ def _launch_gui_once(theme_name: str) -> str | None:
         notices = build_home_notices(info)
         if notices:
             for notice in notices:
-                tk.Label(notices_box, text=f"💡  {notice}",
-                         font=("Segoe UI", 9), fg=FG, bg=CARD, padx=12,
-                         pady=8, wraplength=700, justify="left",
-                         anchor="w").pack(fill="x", padx=4, pady=2)
+                rounded_box(notices_box, f"Dica: {notice}")
         else:
-            tk.Label(notices_box,
-                     text="✓  Nenhum aviso — seu PC está bem configurado.",
-                     font=("Segoe UI", 9), fg=OK, bg=CARD, padx=12, pady=8,
-                     anchor="w").pack(fill="x", padx=4, pady=2)
+            rounded_box(notices_box,
+                        "✓  Nenhum aviso — seu PC está bem configurado.",
+                        fg=OK)
         log_event("VISAO_GERAL", f"checklist={summary} avisos={len(notices)}")
 
     def refresh_home() -> None:
@@ -3828,38 +4488,35 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     # ---- Benchmark: rodadas, gráfico e variação (diagnóstico) ----
     frame = scrollable_page("Benchmark")
-    tk.Label(frame, text="Benchmark", font=("Segoe UI", 15, "bold"),
+    tk.Label(frame, text="Benchmark", font=("Segoe UI", 16, "bold"),
              fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
     tk.Label(frame, text="Registre rodadas (FPS médio, 1% low e 0.1% low) "
                          "antes/depois de cada mudança, na mesma cena e "
                          "configuração. Protocolo honesto: 3 rodadas de "
                          "cada lado e mediana — diferença menor que ~2% "
                          "pode ser só variação normal.",
-             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
              justify="left").pack(anchor="w", padx=6, pady=(0, 6))
     bench_rounds: dict[str, list[dict]] = {"rounds": load_benchmarks()}
     bench_compare: dict[str, tuple[int, int] | None] = {"pair": None}
 
     form = tk.Frame(frame, bg=BG)
     form.pack(anchor="w", padx=2, pady=4)
-    bench_entries: dict[str, tk.Entry] = {}
+    bench_entries: dict[str, _RoundedEntry] = {}
     for label, key, width in (("Rótulo (ex.: antes/depois):", "rotulo", 18),
                               ("FPS médio:", "fps", 8),
                               ("1% low:", "low1", 8),
                               ("0.1% low:", "low01", 8)):
         tk.Label(form, text=label, font=("Segoe UI", 9, "bold"), fg=FG,
                  bg=BG).pack(side="left", padx=4)
-        entry = tk.Entry(form, width=width, bg=INPUT_BG, fg=FG,
-                         insertbackground=ACCENT, relief="flat",
-                         font=("Segoe UI", 10))
-        entry.pack(side="left", padx=2, ipady=4)
+        entry = _RoundedEntry(form, pal, width=width, bg=BG)
+        entry.pack(side="left", padx=2)
         bench_entries[key] = entry
 
-    bench_chart = tk.Canvas(frame, height=264, bg=CARD, highlightthickness=1,
-                            highlightbackground=CARD_EDGE)
+    bench_chart = tk.Canvas(frame, height=264, bg=BG, highlightthickness=0)
     bench_chart.pack(fill="x", padx=4, pady=6)
     bench_summary = tk.Label(frame, text="", font=("Segoe UI", 10, "bold"),
-                             fg=FG, bg=BG, wraplength=720, justify="left")
+                             fg=FG, bg=BG, wraplength=660, justify="left")
     bench_summary.pack(anchor="w", padx=6, pady=(0, 4))
 
     def draw_benchmark_chart(_event=None) -> None:
@@ -3867,14 +4524,16 @@ def _launch_gui_once(theme_name: str) -> str | None:
         w = bench_chart.winfo_width()
         if w < 200:
             return
+        _round_rect(bench_chart, 1, 1, w - 1, 263, RADIUS["lg"],
+                    fill=CARD, outline=pal["BORDER"], width=1)
         bench_chart.create_text(18, 16, anchor="nw",
                                 text="Rodadas: FPS médio x 1% low",
                                 fill=FG, font=("Segoe UI", 11, "bold"))
-        bench_chart.create_rectangle(18, 40, 32, 54, fill=ACCENT, outline="")
+        _round_rect(bench_chart, 18, 40, 32, 54, 4, fill=ACCENT, outline="")
         bench_chart.create_text(40, 47, anchor="w", text="FPS médio",
                                 fill=MUTED, font=("Segoe UI", 8))
-        bench_chart.create_rectangle(130, 40, 144, 54, fill="#f5a623",
-                                     outline="")
+        _round_rect(bench_chart, 130, 40, 144, 54, 4, fill=pal["WARN"],
+                    outline="")
         bench_chart.create_text(152, 47, anchor="w", text="1% low",
                                 fill=MUTED, font=("Segoe UI", 8))
         rounds = bench_rounds["rounds"]
@@ -3888,16 +4547,17 @@ def _launch_gui_once(theme_name: str) -> str | None:
         bars = benchmark_chart_layout(rounds, w - 56, max_height)
         for bar in bars:
             x = 28 + bar["x"]
-            color = ACCENT if bar["metrica"] == "fps_medio" else "#f5a623"
-            bench_chart.create_rectangle(
-                x, baseline - bar["altura"], x + bar["largura"], baseline,
-                fill=color, outline="")
+            color = ACCENT if bar["metrica"] == "fps_medio" else pal["WARN"]
+            _round_rect(bench_chart, x, baseline - bar["altura"],
+                        x + bar["largura"], baseline, 5,
+                        fill=color, outline="")
             if bar["valor"]:
                 bench_chart.create_text(
                     x + bar["largura"] / 2, baseline - bar["altura"] - 8,
                     text=f"{bar['valor']:.0f}", fill=FG,
                     font=("Segoe UI", 8, "bold"))
-        bench_chart.create_line(28, baseline, w - 28, baseline, fill=MUTED)
+        bench_chart.create_line(28, baseline, w - 28, baseline,
+                                fill=pal["BORDER_STRONG"])
         seen_groups: set[float] = set()
         for bar in bars:
             if bar["centro_grupo"] in seen_groups:
@@ -3991,16 +4651,12 @@ def _launch_gui_once(theme_name: str) -> str | None:
     compare_bar.pack(anchor="w", padx=2, pady=2)
     tk.Label(compare_bar, text="Comparar rodada", font=("Segoe UI", 9),
              fg=FG, bg=BG).pack(side="left", padx=4)
-    compare_a = tk.Entry(compare_bar, width=5, bg=INPUT_BG, fg=FG,
-                         insertbackground=ACCENT, relief="flat",
-                         font=("Segoe UI", 10))
-    compare_a.pack(side="left", padx=2, ipady=4)
+    compare_a = _RoundedEntry(compare_bar, pal, width=5, bg=BG)
+    compare_a.pack(side="left", padx=2)
     tk.Label(compare_bar, text="com a rodada", font=("Segoe UI", 9), fg=FG,
              bg=BG).pack(side="left", padx=4)
-    compare_b = tk.Entry(compare_bar, width=5, bg=INPUT_BG, fg=FG,
-                         insertbackground=ACCENT, relief="flat",
-                         font=("Segoe UI", 10))
-    compare_b.pack(side="left", padx=2, ipady=4)
+    compare_b = _RoundedEntry(compare_bar, pal, width=5, bg=BG)
+    compare_b.pack(side="left", padx=2)
 
     def bench_compare_pair() -> None:
         rounds = bench_rounds["rounds"]
@@ -4066,13 +4722,13 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     # ---- Rede: diagnóstico, ping/jitter/perda, MTU + tweak de rede ----
     frame = scrollable_page("Rede")
-    tk.Label(frame, text="Rede", font=("Segoe UI", 15, "bold"),
+    tk.Label(frame, text="Rede", font=("Segoe UI", 16, "bold"),
              fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
     tk.Label(frame, text="Diagnóstico da internet somente leitura: conexão, "
                          "latência, jitter, perda de pacotes e MTU. "
                          "Cabo tende a ter menos jitter que Wi-Fi. "
                          "Nenhum teste altera sua rede.",
-             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
              justify="left").pack(anchor="w", padx=6, pady=(0, 6))
     net_label = tk.Label(frame, text="Clique em 'Diagnóstico de rede' para ler "
                                      "adaptador, IP, gateway e DNS.",
@@ -4082,11 +4738,9 @@ def _launch_gui_once(theme_name: str) -> str | None:
     target_box.pack(anchor="w", padx=2, pady=4)
     tk.Label(target_box, text="Alvo do ping/MTU:", font=("Segoe UI", 9, "bold"),
              fg=FG, bg=BG).pack(side="left", padx=4)
-    target_entry = tk.Entry(target_box, width=22, bg=INPUT_BG, fg=FG,
-                            insertbackground=ACCENT, relief="flat",
-                            font=("Segoe UI", 10))
+    target_entry = _RoundedEntry(target_box, pal, width=22, bg=BG)
     target_entry.insert(0, "1.1.1.1")
-    target_entry.pack(side="left", padx=4, ipady=4)
+    target_entry.pack(side="left", padx=4)
     tk.Label(target_box, text="(gateway, 1.1.1.1, 8.8.8.8…)",
              font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(side="left", padx=4)
 
@@ -4124,33 +4778,129 @@ def _launch_gui_once(theme_name: str) -> str | None:
         status.config(text="Lendo diagnóstico de rede…")
         run_async(network_info, done)
 
+    # --- testes ao vivo: cada disparo aparece na caixinha na hora ---
+    net_test: dict[str, Any] = {"cancel": None, "buttons": []}
+
+    def net_append(line: str) -> None:
+        out = outputs.get("rede")
+        if out is not None:
+            out.insert("end", line + "\n")
+            out.see("end")  # rolagem automatica
+
+    def net_set_running(running: bool) -> None:
+        for button in net_test["buttons"]:
+            button.config(state="disabled" if running else "normal")
+        cancel_btn.config(state="normal" if running else "disabled")
+
+    def run_net_stream(header: str, worker, done) -> None:
+        """worker(emit, cancel_event) roda em thread; emit(linha) mostra
+        na caixinha em tempo real via fila + after (thread-safe)."""
+        import queue as queue_module
+        if net_test["cancel"] is not None:
+            return  # ja tem teste rodando
+        cancel_event = threading.Event()
+        net_test["cancel"] = cancel_event
+        events: queue_module.Queue = queue_module.Queue()
+        show("rede", header)
+        net_set_running(True)
+
+        def emit(line: str) -> None:
+            events.put(("line", line))
+
+        def run_worker() -> None:
+            try:
+                events.put(("done", worker(emit, cancel_event)))
+            except Exception as exc:
+                events.put(("done", f"Erro: {exc}"))
+
+        def poll() -> None:
+            try:
+                while True:
+                    kind, payload = events.get_nowait()
+                    if kind == "line":
+                        net_append(payload)
+                        status.config(text=payload[:110])
+                    else:
+                        net_test["cancel"] = None
+                        net_set_running(False)
+                        done(payload)
+                        return
+            except queue_module.Empty:
+                pass
+            root.after(80, poll)
+
+        threading.Thread(target=run_worker, daemon=True).start()
+        root.after(80, poll)
+
     def do_ping(host: str) -> None:
-        status.config(text=f"Pingando {host} (20 amostras)…")
-        run_async(lambda: ping_test(host, 20),
-                  lambda stats: (log_event("REDE_PING", str(stats)),
-                                 show("rede", format_ping(stats))))
+        status.config(text=f"Pingando {host}: amostra 0/20…")
+
+        def worker(emit, cancel_event):
+            def on_event(line, index, total):
+                emit(line)
+            return ping_test_stream(host, 20, on_event=on_event,
+                                    cancel_event=cancel_event)
+
+        def done(stats) -> None:
+            if isinstance(stats, str):
+                net_append(stats)
+                status.config(text=stats[:110])
+                return
+            log_event("REDE_PING", str(stats))
+            net_append("")
+            net_append("— Resumo —")
+            for line in format_ping(stats).splitlines():
+                net_append(line)
+            status.config(text=format_ping(stats).splitlines()[0][:110])
+            refresh_admin_log()
+
+        run_net_stream(f"Disparando ping para {host} (20 amostras)…",
+                       worker, done)
 
     def do_mtu() -> None:
         host = target_entry.get().strip() or "1.1.1.1"
         status.config(text=f"Medindo MTU até {host} (só diagnóstico)…")
 
+        def worker(emit, cancel_event):
+            return mtu_test(host, on_event=emit,
+                            cancel_event=cancel_event)
+
         def done(result) -> None:
             if isinstance(result, str):
-                show("rede", result)
+                net_append(result)
+                status.config(text=result[:110])
                 return
             log_event("REDE_MTU", str(result))
-            show("rede", "\n".join(result.get("interpretacao", [])))
+            net_append("")
+            net_append("— Resumo —")
+            for line in result.get("interpretacao", []):
+                net_append(line)
+            status.config(text=(result.get("interpretacao") or ["MTU"])[0][:110])
+            refresh_admin_log()
 
-        run_async(lambda: mtu_test(host), done)
+        run_net_stream(f"Testando MTU até {host} "
+                       "(cada tamanho aparece abaixo)…", worker, done)
+
+    def do_cancel_net() -> None:
+        if net_test["cancel"] is not None:
+            net_test["cancel"].set()
+            status.config(text="Cancelando teste…")
+            cancel_btn.config(state="disabled")
 
     bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
-    btn(bar, "Diagnóstico de rede", do_network_info, primary=True)
-    btn(bar, "Ping no alvo (20x)",
-        lambda: do_ping(target_entry.get().strip() or "1.1.1.1"))
-    btn(bar, "Ping 1.1.1.1", lambda: do_ping("1.1.1.1"))
-    btn(bar, "Ping 8.8.8.8", lambda: do_ping("8.8.8.8"))
-    btn(bar, "Teste de MTU (diagnóstico)", do_mtu)
-    add_output(frame, "rede", height=11)
+    net_test["buttons"] = [
+        btn(bar, "Diagnóstico de rede", do_network_info, primary=True),
+        btn(bar, "Ping no alvo (20x)",
+            lambda: do_ping(target_entry.get().strip() or "1.1.1.1")),
+        btn(bar, "Ping 1.1.1.1", lambda: do_ping("1.1.1.1")),
+        btn(bar, "Ping 8.8.8.8", lambda: do_ping("8.8.8.8")),
+        btn(bar, "Teste de MTU (diagnóstico)", do_mtu),
+    ]
+    cancel_btn = btn(bar, "Cancelar teste", do_cancel_net, ghost=True)
+    cancel_btn.config(state="disabled")
+    add_output(frame, "rede", height=13)
+    show("rede", "Os disparos do ping e os tamanhos do MTU aparecem "
+                 "aqui em tempo real.")
     tk.Label(frame, text="Modificação de rede (experimental)",
              font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
                  anchor="w", padx=6, pady=(8, 2))
@@ -4168,14 +4918,14 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     # ---- Input Lag: funções + gráfico de estimativa + relatório limpo ----
     frame = scrollable_page("Input Lag")
-    tk.Label(frame, text="Input Lag", font=("Segoe UI", 15, "bold"),
+    tk.Label(frame, text="Input Lag", font=("Segoe UI", 16, "bold"),
              fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
     tk.Label(frame, text="Funções para diminuir a latência e a estimativa "
                          "da cadeia mouse → jogo → monitor. Medição real "
                          "de clique até o pixel exige hardware (ex.: LDAT); "
                          "o gráfico é uma estimativa, não uma medição. "
                          "Rede (ping/jitter) fica na página Rede.",
-             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
              justify="left").pack(anchor="w", padx=6, pady=(0, 6))
 
     lag_monitor = monitor_modes()
@@ -4198,26 +4948,21 @@ def _launch_gui_once(theme_name: str) -> str | None:
     tk.Label(controls, text="Seu FPS médio no CS2:",
              font=("Segoe UI", 9, "bold"), fg=FG, bg=BG).pack(
                  side="left", padx=4)
-    fps_entry = tk.Entry(controls, width=8, bg=INPUT_BG, fg=FG,
-                         insertbackground=ACCENT, relief="flat",
-                         font=("Segoe UI", 10))
-    fps_entry.pack(side="left", padx=4, ipady=4)
+    fps_entry = _RoundedEntry(controls, pal, width=8, bg=BG)
+    fps_entry.pack(side="left", padx=4)
     tk.Label(controls, text="(vazio = usa o Hz do monitor)",
              font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(side="left", padx=2)
     tk.Label(controls, text="Polling do mouse (Hz):",
              font=("Segoe UI", 9, "bold"), fg=FG, bg=BG).pack(
                  side="left", padx=8)
-    polling_entry = tk.Entry(controls, width=8, bg=INPUT_BG, fg=FG,
-                             insertbackground=ACCENT, relief="flat",
-                             font=("Segoe UI", 10))
+    polling_entry = _RoundedEntry(controls, pal, width=8, bg=BG)
     polling_entry.insert(0, "1000")
-    polling_entry.pack(side="left", padx=4, ipady=4)
+    polling_entry.pack(side="left", padx=4)
 
-    chart = tk.Canvas(frame, height=252, bg=CARD, highlightthickness=1,
-                      highlightbackground=CARD_EDGE)
+    chart = tk.Canvas(frame, height=252, bg=BG, highlightthickness=0)
     chart.pack(fill="x", padx=4, pady=6)
     lag_summary = tk.Label(frame, text="", font=("Segoe UI", 10, "bold"),
-                           fg=FG, bg=BG, wraplength=720, justify="left")
+                           fg=FG, bg=BG, wraplength=660, justify="left")
     lag_summary.pack(anchor="w", padx=6, pady=(0, 4))
     lag_estimate: dict[str, Any] = {"data": None}
 
@@ -4226,6 +4971,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
         w = chart.winfo_width()
         if w < 200:
             return
+        _round_rect(chart, 1, 1, w - 1, 251, RADIUS["lg"], fill=CARD,
+                    outline=pal["BORDER"], width=1)
         data = lag_estimate["data"]
         chart.create_text(18, 16, anchor="nw",
                           text="Estimativa de latência por etapa",
@@ -4244,7 +4991,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
         bar_x, bar_w = 168, max(120, w - 168 - 110)
         layout = latency_chart_layout(estimate, bar_w)
         colors = {"mouse": ACCENT2, "jogo": ACCENT,
-                  "monitor": "#f5a623", "margem": MUTED}
+                  "monitor": pal["WARN"], "margem": pal["FAINT"]}
         rows = (("Atual", layout["atual"], estimate["total_atual_ms"], 78),
                 ("Com recomendações", layout["recomendado"],
                  estimate["total_recomendado_ms"], 130))
@@ -4254,10 +5001,11 @@ def _launch_gui_once(theme_name: str) -> str | None:
             for segment in segments:
                 if segment["largura"] <= 0:
                     continue
-                chart.create_rectangle(
-                    bar_x + segment["x"], y,
-                    bar_x + segment["x"] + segment["largura"], y + 34,
-                    fill=colors.get(segment["id"], MUTED), outline=CARD)
+                _round_rect(chart, bar_x + segment["x"] + 1, y,
+                            bar_x + segment["x"] + segment["largura"] - 1,
+                            y + 34, 6,
+                            fill=colors.get(segment["id"], MUTED),
+                            outline="")
             chart.create_text(bar_x + bar_w + 12, y + 17, anchor="w",
                               text=f"~{format_ms(total)}", fill=FG,
                               font=("Segoe UI", 10, "bold"))
@@ -4265,9 +5013,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
         for index, etapa in enumerate(estimate["etapas"]):
             x = 18 + (index % 2) * 360
             y = legend_y + (index // 2) * 24
-            chart.create_rectangle(x, y, x + 14, y + 14,
-                                   fill=colors.get(etapa["id"], MUTED),
-                                   outline="")
+            _round_rect(chart, x, y, x + 14, y + 14, 4,
+                        fill=colors.get(etapa["id"], MUTED), outline="")
             chart.create_text(
                 x + 22, y + 7, anchor="w", fill=MUTED,
                 font=("Segoe UI", 8),
@@ -4342,12 +5089,12 @@ def _launch_gui_once(theme_name: str) -> str | None:
     # ---- Administrador (só com key admin; clientes nem veem a página) ----
     if lic_status.get("tipo") == "admin":
         frame = make_page("Administrador")
-        tk.Label(frame, text="Administrador", font=("Segoe UI", 15, "bold"),
+        tk.Label(frame, text="Administrador", font=("Segoe UI", 16, "bold"),
                  fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
         tk.Label(frame, text="Log de comandos executados, ponto de "
                              "restauração, reversão completa, atualizações "
                              "e geração de keys.",
-                 font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
+                 font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
                  justify="left").pack(anchor="w", padx=6, pady=(0, 6))
         bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
         btn(bar, "Atualizar log", refresh_admin_log)
@@ -4369,10 +5116,9 @@ def _launch_gui_once(theme_name: str) -> str | None:
         tk.Label(frame, text="🔑 Gerar key de cliente",
                  font=("Segoe UI", 12, "bold"), fg=FG, bg=BG).pack(
                      anchor="w", padx=6, pady=(12, 2))
-        key_out = tk.Entry(frame, width=52, bg=INPUT_BG, fg=FG,
-                           insertbackground=ACCENT, relief="flat",
-                           font=("Consolas", 11))
-        key_out.pack(anchor="w", padx=6, ipady=6)
+        key_out = _RoundedEntry(frame, pal, width=52, bg=BG,
+                                font=("Consolas", 11), height=42)
+        key_out.pack(anchor="w", padx=6)
         key_bar = tk.Frame(frame, bg=BG)
         key_bar.pack(anchor="w", padx=2, pady=6)
 
@@ -4415,15 +5161,14 @@ def _launch_gui_once(theme_name: str) -> str | None:
                              "para os clientes verem, defina também a "
                              "constante DISCORD_INVITE_URL antes de "
                              "compilar/publicar.",
-                 font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=720,
+                 font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
                  justify="left").pack(anchor="w", padx=6, pady=(0, 4))
         discord_bar = tk.Frame(frame, bg=BG)
         discord_bar.pack(anchor="w", padx=2, pady=2)
-        discord_entry = tk.Entry(discord_bar, width=52, bg=INPUT_BG, fg=FG,
-                                 insertbackground=ACCENT, relief="flat",
-                                 font=("Consolas", 11))
+        discord_entry = _RoundedEntry(discord_bar, pal, width=52, bg=BG,
+                                      font=("Consolas", 11), height=42)
         discord_entry.insert(0, get_discord_invite_url())
-        discord_entry.pack(side="left", padx=4, ipady=6)
+        discord_entry.pack(side="left", padx=4)
 
         def do_save_discord() -> None:
             try:
@@ -4442,9 +5187,11 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     for name in visible_pages(lic_status):
         add_nav(name)
+    tk.Frame(sidebar, bg=pal["BORDER"], height=1).pack(
+        side="bottom", fill="x", padx=16)
     tk.Label(sidebar, text="Sem tocar no processo\ndo CS2 · sem desativar\nantivírus",
-             font=("Segoe UI", 8), fg=MUTED, bg=SIDEBAR,
-             justify="left").pack(side="bottom", anchor="w", padx=16, pady=14)
+             font=("Segoe UI", 8), fg=pal["FAINT"], bg=SIDEBAR,
+             justify="left").pack(side="bottom", anchor="w", padx=18, pady=14)
 
     select_page("Visão geral")
     root.after(300, refresh_home)
@@ -4509,24 +5256,21 @@ def _cli_output_dialog(text: str, title: str) -> str:
     tk.Label(root, text=title, font=("Segoe UI", 13, "bold"),
              fg=pal["FG"], bg=pal["BG"]).pack(pady=(14, 4))
     if copyable and copyable != text.strip():
-        entry = tk.Entry(root, bg=pal["INPUT_BG"], fg=pal["FG"],
-                         insertbackground=pal["ACCENT"], relief="flat",
-                         justify="center", font=("Consolas", 11),
-                         highlightthickness=1,
-                         highlightbackground=pal["CARD_EDGE"],
-                         highlightcolor=pal["ACCENT"],
-                         disabledbackground=pal["INPUT_BG"],
-                         disabledforeground=pal["FG"],
-                         readonlybackground=pal["INPUT_BG"])
+        entry = _RoundedEntry(root, pal, width=52, justify="center",
+                              font=("Consolas", 11), bg=pal["BG"],
+                              height=42)
         entry.insert(0, copyable)
         entry.config(state="readonly")
-        entry.pack(fill="x", padx=24, ipady=8, pady=(4, 8))
-    box = tk.Text(root, height=8, wrap="word", bg=pal["OUTPUT_BG"],
-                  fg=pal["OUTPUT_FG"], relief="flat",
-                  font=("Consolas", 10), padx=10, pady=8)
+        entry.pack(fill="x", padx=24, pady=(4, 8))
+    box_frame = tk.Frame(root, bg=pal["OUTPUT_BG"], highlightthickness=1,
+                         highlightbackground=pal["BORDER"])
+    box_frame.pack(fill="both", expand=True, padx=24, pady=(0, 8))
+    box = tk.Text(box_frame, height=8, wrap="word", bg=pal["OUTPUT_BG"],
+                  fg=pal["OUTPUT_FG"], relief="flat", borderwidth=0,
+                  font=("Consolas", 10), padx=12, pady=10)
     box.insert("1.0", text)
     box.config(state="disabled")  # selecionável, não editável
-    box.pack(fill="both", expand=True, padx=24, pady=(0, 8))
+    box.pack(fill="both", expand=True)
     status = tk.Label(root, text="", font=("Segoe UI", 9),
                       fg=pal["MUTED"], bg=pal["BG"])
     status.pack()
@@ -4539,17 +5283,11 @@ def _cli_output_dialog(text: str, title: str) -> str:
         root.update()  # garante a área de transferência no Windows
         status.config(text="Copiado. Cole onde precisar (Ctrl+V).")
 
-    tk.Button(bar, text="Copiar", command=do_copy, bg=pal["ACCENT"],
-              fg="#ffffff", activebackground=pal["ACCENT2"],
-              activeforeground="#ffffff", relief="flat", padx=26, pady=8,
-              cursor="hand2",
-              font=("Segoe UI", 11, "bold")).pack(side="left", padx=6)
-    tk.Button(bar, text="Fechar", command=root.destroy,
-              bg=pal["BTN_BG"], fg=pal["FG"],
-              activebackground=pal["BTN_ACTIVE"],
-              activeforeground=pal["FG"], relief="flat", padx=26, pady=8,
-              cursor="hand2",
-              font=("Segoe UI", 11, "bold")).pack(side="left", padx=6)
+    _GsButton(bar, pal, "Copiar", do_copy, kind="primary", bg=pal["BG"],
+              font_size=11, padx=26, height=42).pack(side="left", padx=6)
+    _GsButton(bar, pal, "Fechar", root.destroy, kind="secondary",
+              bg=pal["BG"], font_size=11, padx=26, height=42).pack(
+                  side="left", padx=6)
     root.mainloop()
     return "dialog"
 

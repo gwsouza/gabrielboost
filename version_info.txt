@@ -18,12 +18,12 @@ VSVersionInfo(
         '041604b0',
         [StringStruct('CompanyName', 'GS Boost'),
          StringStruct('FileDescription', 'GS Boost - otimizador transparente e reversivel para CS2'),
-         StringStruct('FileVersion', '0.5.1'),
+         StringStruct('FileVersion', '0.5.2'),
          StringStruct('InternalName', 'GSBoost'),
          StringStruct('LegalCopyright', 'GS Boost'),
          StringStruct('OriginalFilename', 'GSBoost.exe'),
          StringStruct('ProductName', 'GS Boost'),
-         StringStruct('ProductVersion', '0.5.1')])
+         StringStruct('ProductVersion', '0.5.2')])
     ]),
     VarFileInfo([VarStruct('Translation', [1046, 1200])])
   ]

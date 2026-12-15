@@ -419,3 +419,26 @@ embutido no código (PNGs em base64 + `.ico` gerado na pasta de dados
 para a barra de tarefas/Alt+Tab), sem depender de arquivo externo.
 Se algo falhar, o app volta à moldura nativa com o ícone correto;
 `GSBOOST_NATIVE_CHROME=1` força a moldura nativa.
+
+### Polimento visual v0.5.2 + ping/MTU ao vivo
+
+Design system consistente nos temas dark e white, sem mudar
+comportamento: cards compactos com borda neutra sutil e elevação
+discreta (sem contorno vermelho em tudo), selos de evidência/admin/
+reiniciar como chips pequenos arredondados, toggle menor com trilho
+arredondado (ON vermelho neon com leve brilho, OFF cinza, bolinha com
+sombra/anel e animação suave — mesmo padrão no switch lua/sol),
+botões primário/secundário/ghost arredondados com hover/pressed/
+disabled claros, sidebar com ícones de linha por página e item ativo
+elegante, espaçamento em grade 4/8, coluna de conteúdo com largura
+máxima (sem espaço morto em tela larga) e inputs/progresso/gráficos/
+caixas no mesmo sistema.
+
+Na página Rede, o teste de ping agora mostra **cada disparo ao vivo**
+na caixinha tipo CMD (`[3/20] Resposta de 1.1.1.1: tempo=11ms`,
+timeouts também), com contador, rolagem automática e o resumo
+(média/mín/máx/jitter/perda) ao final. Há timeout por amostra e
+timeout total (o teste nunca fica parado indefinidamente) e botão
+**Cancelar teste**. O teste de MTU mostra cada tamanho testado ao
+vivo, com o veredito (passou/fragmentaria/sem resposta) e o mesmo
+cancelamento.

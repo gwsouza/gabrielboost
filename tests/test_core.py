@@ -100,10 +100,10 @@ def test_validate_manifest_exige_sha256():
                            "sha256": "a" * 64})
 
 
-def test_version_0_5_1():
+def test_version_0_5_2():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.1"
-    assert is_newer(VERSION, "0.5.0")
+    assert VERSION == "0.5.2"
+    assert is_newer(VERSION, "0.5.1")
 
 
 SECRET_TESTE = "segredo-de-teste"
@@ -827,7 +827,7 @@ def test_extract_copyable_key_e_segredo():
     assert gb.extract_copyable(f"{key}\n(segredo lido de: arquivo)") == key
     segredo = "a" * 64
     assert gb.extract_copyable(f"Segredo criado:\n{segredo}\nGuarde") == segredo
-    assert gb.extract_copyable("GS Boost 0.5.1") == "GS Boost 0.5.1"
+    assert gb.extract_copyable("GS Boost 0.5.2") == "GS Boost 0.5.2"
 
 
 def test_main_gerar_key_admin_emite_saida(monkeypatch, tmp_path):
@@ -847,3 +847,155 @@ def test_main_gerar_key_admin_emite_saida(monkeypatch, tmp_path):
     monkeypatch.setattr("sys.argv", ["GSBoost.exe", "--nao-existe"])
     assert gb.main() == 2
     assert "Erro:" in capturado["text"]
+
+
+def test_design_system_tokens_e_helpers():
+    import gabriel_boost as gb
+    for theme in ("dark", "white"):
+        pal = gb.theme_palette(theme)
+        for token in ("BORDER", "BORDER_STRONG", "FAINT", "ACCENT_HOVER",
+                      "ACCENT_PRESSED", "ACCENT_SOFT", "BTN_HOVER",
+                      "WARN", "CHIP_BG", "SHADOW", "CARD_HOVER"):
+            assert token in pal, (theme, token)
+        # borda neutra: nao e o accent nem contorno vermelho
+        assert pal["BORDER"] != pal["ACCENT"]
+    assert gb._blend_hex("#000000", "#ffffff", 0.0) == "#000000"
+    assert gb._blend_hex("#000000", "#ffffff", 1.0) == "#ffffff"
+    assert gb._blend_hex("#000000", "#ffffff", 0.5) == "#808080"
+    assert gb.evidence_tone("alta (consistência de mira)") == "ok"
+    assert gb.evidence_tone("média") == "warn"
+    assert gb.evidence_tone("experimental (placebo provável)") == "muted"
+    # largura de conteudo com teto (sem espaco morto em tela larga)
+    assert gb.content_width(4000) == gb.CONTENT_MAX_WIDTH
+    assert gb.content_width(800) == 800
+    assert gb.content_width(100) == 320
+
+
+# --- Rede ao vivo: streaming de ping/MTU (v0.5.2) ---
+
+def test_parse_ping_line_pt_en_timeout_erro():
+    import gabriel_boost as gb
+    r = gb.parse_ping_line("Resposta de 1.1.1.1: bytes=32 tempo=11ms TTL=55")
+    assert r["tipo"] == "resposta" and r["ms"] == 11
+    r = gb.parse_ping_line("Reply from 8.8.8.8: bytes=32 time<1ms TTL=117")
+    assert r["tipo"] == "resposta" and r["ms"] == 0.5
+    assert gb.parse_ping_line(
+        "Esgotado o tempo limite do pedido.")["tipo"] == "timeout"
+    assert gb.parse_ping_line("Request timed out.")["tipo"] == "timeout"
+    assert gb.parse_ping_line(
+        "Resposta de 192.168.0.1: Host de destino inacessível."
+    )["tipo"] == "erro"
+    assert gb.parse_ping_line("Disparando 1.1.1.1 com 32 bytes:") is None
+    assert gb.parse_ping_line("") is None
+    assert gb.format_ping_sample(3, 20, "1.1.1.1",
+                                 {"tipo": "resposta", "ms": 11.0}
+                                 ) == "[3/20] Resposta de 1.1.1.1: tempo=11ms"
+    assert "timeout" in gb.format_ping_sample(
+        4, 20, "1.1.1.1", {"tipo": "timeout", "ms": None})
+
+
+class _FakePingProc:
+    """Processo falso: entrega linhas pre-definidas, registra kill."""
+
+    def __init__(self, lines, hang=False):
+        import threading as _t
+        self._lines = list(lines)
+        self._hang = hang
+        self.killed = False
+        self._release = _t.Event()
+        self.stdout = self._iter()
+
+    def _iter(self):
+        for line in self._lines:
+            yield line
+        if self._hang:
+            self._release.wait(30)
+
+    def poll(self):
+        return None if self._hang and not self.killed else 0
+
+    def kill(self):
+        self.killed = True
+        self._release.set()
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def test_ping_stream_emite_cada_amostra_e_resume():
+    import gabriel_boost as gb
+    lines = [
+        "Disparando 1.1.1.1 com 32 bytes de dados:\n",
+        "Resposta de 1.1.1.1: bytes=32 tempo=11ms TTL=55\n",
+        "Resposta de 1.1.1.1: bytes=32 tempo=13ms TTL=55\n",
+        "Esgotado o tempo limite do pedido.\n",
+        "Resposta de 1.1.1.1: bytes=32 tempo=12ms TTL=55\n",
+    ]
+    seen = []
+    stats = gb.ping_test_stream(
+        "1.1.1.1", count=4,
+        on_event=lambda line, i, total: seen.append((line, i, total)),
+        process_factory=lambda cmd: _FakePingProc(lines))
+    assert [i for _l, i, _t in seen] == [1, 2, 3, 4]
+    assert seen[0][0] == "[1/4] Resposta de 1.1.1.1: tempo=11ms"
+    assert "timeout" in seen[2][0]
+    assert stats["respostas"] == 3 and stats["enviados"] == 4
+    assert stats["perda_pct"] == 25.0 and stats["media_ms"] == 12.0
+    assert stats["cancelado"] is False
+
+
+def test_ping_stream_cancelamento_mata_processo():
+    import threading
+    import gabriel_boost as gb
+    cancel = threading.Event()
+    proc = _FakePingProc(
+        ["Resposta de 1.1.1.1: bytes=32 tempo=11ms TTL=55\n"], hang=True)
+
+    def on_event(line, index, total):
+        cancel.set()  # cancela apos a primeira amostra
+
+    stats = gb.ping_test_stream(
+        "1.1.1.1", count=20, on_event=on_event, cancel_event=cancel,
+        process_factory=lambda cmd: proc, timeout_per_sample=5)
+    assert stats["cancelado"] is True
+    assert proc.killed is True
+    assert stats["respostas"] == 1
+
+
+def test_ping_stream_timeout_total_nao_trava():
+    import time
+    import gabriel_boost as gb
+    proc = _FakePingProc([], hang=True)  # processo mudo
+    started = time.monotonic()
+    stats = gb.ping_test_stream(
+        "1.1.1.1", count=20,
+        process_factory=lambda cmd: proc,
+        timeout_per_sample=0.4, total_timeout=2)
+    assert time.monotonic() - started < 5
+    assert stats["timeout"] is True and proc.killed is True
+    assert stats["respostas"] == 0
+
+
+def test_mtu_stream_emite_cada_tamanho_e_cancela():
+    import threading
+    import gabriel_boost as gb
+
+    def runner(cmd, timeout=30):
+        payload = int(cmd[cmd.index("-l") + 1]) if "-l" in cmd \
+            else int(cmd[cmd.index("-s") + 1])
+        if payload <= 1400:
+            return "Resposta de 1.1.1.1: bytes=32 tempo=11ms TTL=55"
+        return "O pacote precisa ser fragmentado, mas a DF está definida."
+
+    seen = []
+    result = gb.mtu_test("1.1.1.1", runner=runner, on_event=seen.append)
+    assert result["ok"] is True and result["payload_max"] == 1400
+    assert result["mtu_recomendado"] == 1428
+    assert seen and all("payload" in line for line in seen)
+    assert any("fragmentar" in line for line in seen)
+    assert any("passou" in line for line in seen)
+
+    cancel = threading.Event()
+    cancel.set()
+    result = gb.mtu_test("1.1.1.1", runner=runner, cancel_event=cancel)
+    assert result["ok"] is False and result["cancelado"] is True
