@@ -1,4 +1,4 @@
-# GS Boost — otimizador de CS2 sem snake oil
+# GS Boost — otimizador de CS2
 
 Protótipo feito para o PC do Gabriel (Ryzen 7 5700X + RTX 4060 Ti 8 GB +
 32 GB DDR4-3200 + NVMe), inspirado nos apps de "boost" famosos, mas com

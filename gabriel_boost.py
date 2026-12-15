@@ -2085,7 +2085,7 @@ def _splash_window(theme_name: str) -> bool:
     state = {"closed": False}
     root.protocol("WM_DELETE_WINDOW",
                   lambda: (state.update(closed=True), root.destroy()))
-    _logo_block(root, pal, BG, "Diagnóstico primeiro · tudo reversível")
+    _logo_block(root, pal, BG, "Diagnóstico primeiro · otimização transparente")
     loading = _LoadingIndicator(root, pal, BG)
     loading.pack(pady=(18, 0))
     sequence = LoadingSequence(SPLASH_LOADING_STEPS)
@@ -2165,7 +2165,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
     title_box.pack(side="left", padx=6)
     tk.Label(title_box, text=APP_NAME.upper(), font=("Segoe UI", 17, "bold"),
              fg=FG, bg=BG).pack(anchor="w")
-    tk.Label(title_box, text="Diagnóstico primeiro · tudo reversível · sem snake oil",
+    tk.Label(title_box, text="Diagnóstico primeiro · otimização transparente",
              font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(anchor="w")
     tk.Label(header, text=f"v{VERSION}", font=("Segoe UI", 10, "bold"),
              fg=ACCENT2, bg=CARD, padx=10, pady=4).pack(side="right")
