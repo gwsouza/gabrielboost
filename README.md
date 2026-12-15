@@ -161,7 +161,7 @@ Na interface, os botões ficam na guia **Administrador**.
 
 ```bash
 # 1) subir VERSION em gabriel_boost.py, commitar
-git tag v0.5.0
+git tag v0.5.1
 git push origin main --tags
 # 2) o Actions compila e publica a release sozinho
 ```
@@ -398,3 +398,15 @@ impedir a mesma key em vários PCs, revogar, transferir — exige um
 para plugar a validação online depois (rumo à 1.0) sem reescrever a
 interface. Até lá, trate a key como um código de acesso com validade,
 não como DRM inviolável.
+
+### Correção visual v0.5.1 — barra de título e ícone
+
+A barra branca nativa do Windows e o ícone de pena padrão do Tkinter
+saíram: ativação, splash e janela principal usam **barra de título
+própria mesclada com o tema** (dark/white), com ícone GS, switch de
+tema e botões minimizar/maximizar/fechar; dá para arrastar pela barra
+e redimensionar a janela principal pelas bordas. O ícone GS vai
+embutido no código (PNGs em base64 + `.ico` gerado na pasta de dados
+para a barra de tarefas/Alt+Tab), sem depender de arquivo externo.
+Se algo falhar, o app volta à moldura nativa com o ícone correto;
+`GSBOOST_NATIVE_CHROME=1` força a moldura nativa.

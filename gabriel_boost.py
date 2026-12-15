@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5 — otimizador transparente e reversível para CS2/Windows.
+GS Boost 0.5.1 — otimizador transparente e reversível para CS2/Windows.
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo do CS2.
@@ -18,9 +18,11 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import secrets
+import struct
 import urllib.request
 import json
 import os
@@ -37,7 +39,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -2174,6 +2176,224 @@ THEMES = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Ícone GS embutido + barra de título própria (v0.5.1)
+# O ícone é o mesmo gerado por assets/make_icon.py (monograma GS neon),
+# embutido em base64 para o .exe onefile não depender de arquivo externo
+# e nunca cair no ícone de pena padrão do Tkinter.
+# ---------------------------------------------------------------------------
+
+ICON_PNG_B64 = {
+    16: (
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAB/0lEQVR42q1TS08TURSeRd+PGfqi"
+        "Le106Ew70xb6MBB8xERChAUJIbpy6cIY0VQjGyMoIBT6CFTkD39+56osoHYDizP33nO/853znXtG"
+        "8/uDuItp90IQoumBMLLBCAqhKOZoKe7jgZAy2YvPCsVQouWCURjES5wmHwG4ER1PYkk819NYjaew"
+        "FJ1BnT4x2Ytv08hgg/cPYwlFJOSazo8b1tXlF6+NH7UO9qotvCu5eDGTxUvae+7F16s9wHfajtdC"
+        "K2qoxJqU/YiMEnxmL2BsN9EvN9BnwDHPJ/YiRm4bg/ICBjzvzdfx2qygGTGQoAytSG1S3pHXQb9U"
+        "wyjnoJctk2gRYwb9dJq4cjs4y9k4ov9DuogtYxYepUnfNNGyRl2HLjOaLi4JPmf2q2obFyQ5nW/g"
+        "lJn7lRaG9O1XmtgmQW0awQWBl5U2epTSTZvYpf/AYUW8G9E+2w2sUHZGenBTwnnewYDl/iLwhBJ2"
+        "UkW8TRWwmylhSHljq66wzxiT53PeaqJoHjJQlcsKPhYcfDKr+GaRXBrKSr6S4DGffFYquPmMx3ym"
+        "fcrpWh5eJXJ4Y7nosmR5RsksGMFKjMT+d5BkWDocoGWuT+NJrNMvJhjBSoyaRJ8vMHGUpUHJYFit"
+        "eZ5NNrtIE4z+d4x9/sAfgkk/ifgFoNYJmH++qQTXRFMIfgPRRmGssX/6pgAAAABJRU5ErkJggg=="
+    ),
+    24: (
+        "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAADmklEQVR42u1VW0jTYRTvQefmpvMy"
+        "dbqbu6gtNzdbpa5p6jJnltr9QlkWUdRDRBcKoqKXHqKgC90NKjSphC52wQiiegjLRKILQVAQFdRD"
+        "Lz318Ov85hzLHORDL9HD4f9937n8znfO7zv/cYmJSfibMu4/wJgAlCKpCiWyk5KRp1TDrNTAIN8s"
+        "2WvkPEn0FK55ZojYmERGs/0NQCdKZ3IqZmqzsDwjF+t1RrTKty5VB7sqBSniSOGaZ60Rm3WZxl9s"
+        "bRHbKIAqErxck462TAPaS8rRXeTDw0nVuOUN4GihFwvS9PCq08LCNc+oo81d5xQ88FWj2+PHXrsL"
+        "fk1GOF4UQKtQwZWsxRoJftw0Hv2h+RicEsSHxiV4H1qIPn899uvtaMvICwvXPKOONq/L6vCucTGe"
+        "1M3BaV8lgnILljkhQTEEwNrNTctBl68Kz4LN6LV50W4cj5MmJ67ku9DrqsDt2tk4YXPjvN2Dfgk0"
+        "4KnEHZsHZ8xOHMgrwCFjEfbk2tGqM8Ct1iJNko7ewCo1Yx3veQJ47Q/hotGJ7dmWcF2ZbWdBKa6X"
+        "1aLD6sZNRyleBBrweEI5zhqKsCXLjJVyq6XpuZghmbOEzF6VGNODAgHYlmXBwNQQPjYsQpdkvisn"
+        "H1vF+ZShEBdl3ymg7RLwWqEPrxoWYtBbhavmYhyQrDeJHUnBHpJNyRJcEcuiYYD+yUF8rm1Br8WN"
+        "6+4KPKiaiY81LfhUEcLLmiacs5XgoKEAHQ4vBqRHb6ub8Ka2Gffl5j2BemyRpHgLllwtINEexAN4"
+        "NK0R34Jz8SMwC1+mz8MFAWC2G3UmXBYGPZUEXtU0o6+0Cv3Vs9ElwDsMDpTJTTJjmxyvRDuz83Ev"
+        "vwRfJ03H96ZluCS9INenpmRgcboemwVsT44VR6TJdywuvKyfhxvSK/aDjy8KEK/JzPS8sGmw2I+3"
+        "lY04K4wiTVmG+cK6VbJeK9TeLSDdpgl4LtTtKfFjhZxbYgHi0ZQUJBVJSXL8mM0Vznqb3op9eQ4c"
+        "FmqSnrSlD30Zg7EYMwrwJw/tYK4jXP/dFglW14JBKSd1fGC0pQ99GYOxtLHv4E9GxRKpeYPMqLZs"
+        "M06Lvqe4DA8nThsaEWJLH/oyhi78DsY47EgEq0qDUnlIc6QEqyXYBt3QkKMtfeg7PIPGPK45HTmG"
+        "OQL0SWoYIyOaQlv60FcZ73/AhgxLeJ+owEjdqHYJilF/NMPn/zDASOOxAMTqfwJGQEP61fgHIgAA"
+        "AABJRU5ErkJggg=="
+    ),
+    32: (
+        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAEyUlEQVR42u1WWUycVRTuA8zCzrAM"
+        "M+wwwMwAMwMUKDAspWERKDQsVYrtg4kaX9SokSZqXBsTfXBpXF7Qqona1MY2aRqjNjYhGq0PrYmJ"
+        "TeuDRKJJE9rEJkUr5PP7/v6DgzMtoTbRBx5O5s6953znO+eec+6/KTHRiv9SNm0Q2CDwvyRgp6Ra"
+        "bHBY7cixJiHXFK0zLHYkJ9pgidLXWns6+6e+JJsirDRi2k39hEQLJQ4BO4FctmTUJWdgID0HOzPz"
+        "sNvhMkTrralZKLenEsyOhASLIVprT2fR+rdzPUkZy3AaWA3ELCB2En1EbFcRsFHEuDXFgYfc5Tjk"
+        "b8QXviZ8F2zH6ZpWzNa24c2KEEYJWEaHilqitfZ0Jh3pymbW14yvA234pLIBB32NeDjfgxZiO6LI"
+        "rxBIMiNvS3Xg0ZxifBYK4/LwncC2MWBkD9C70/j9tXccb7grMU6H1UnphmitPZ1F60Zs/+gYxi9D"
+        "k3g31Iqh9Fw4GWQMgUyyakrJxDQj/9TbiLm6rVjsmcDltkEsEXC5c4cBvNQ9irO1Ycx4grjL4TZE"
+        "a+3pDKaubBZaB/BbzzjmmnpwpmsIr3jr0ZOWbWQ5hoCb0e/KdOHk5i78SdZXyPrL0iBed1fgxbxy"
+        "vOTy4HChHz/4tuDi9imc7hvDfp4dKPDiwuCkEelCTTuOF9fgZerK5llnKfblleGx3BI8kF2IQUbv"
+        "TUozCjymC0rsKXiQSj+TLQZ2YZGRv0YH/SyeIItnM7OjAttf5MOp7mF83jnAtFfgREkA6L/DsPne"
+        "22w4aqZuiDa1vJ7a5HT46bSCdaIg05lpa7w2VBU/TqaL4aFr98c0KupupqyeYJ2s8Elm6ClGNZNf"
+        "ZUT4NNfHimqA4d2GzXl/i4GhNEtfxSxbFana0HajOSACT9D4qggIsGMEHxT6MJ1bjBfcHrxf5MeJ"
+        "siBOldfjq/I6zBR6sZdnIvlT34RhsxjoxBlPA47yGg5T3qaObCfZkjXMRlpU6mMIeEjgSUa03L59"
+        "JQMnmd4j/mbM644jlc1U6/cS9+T87qx87HOW4Zuy0MpZdBdcYr0cDbTiHuoFeB1qQdutIKCIP2SG"
+        "Blkj25jy50jix57RuG04z7o6xAIWWdWF6mDdV3CwqBrzVVuAYNe186EpHOFeO+eG+rqDd77XWYID"
+        "tPmouNq4gmMltThf2YQldtQi9Y/Xdxgzw2VNjm3DtYpQUT7DDF1kq0Uy8DEJhElA01CgumcVngpQ"
+        "olH8Dtt0uXPEsJlr6cP97JJiW0osgbXaUENKLaZWM66BrfcewXtJTFWu1Or9ENmQKbfRVnPkd2LJ"
+        "RtjyIV9yvuoK1hpEGi4aMgtmBi6YRbiHk/Be3u3zHDgaTK+aQ0giW2EIS5jClg/5iqmBmxnF92UV"
+        "YJrvxmy4H1c4cmGO4qtMuWxkKwxhCVPY8pEZrwhv5jFSXTySU4Sz/ROrOySqC4QhLGEK22U+x3E/"
+        "SNb7HJdSdnD9VlU9vg2EcS7YgXN1nSvPsWyFISxhCtt2vUFkfKGwMNbzQaJ+1ozX6J3i3UZex2h9"
+        "YQhLmPbEG0zCCIH1fJJZzU8x3anOnaZE6wsj1fwUM/yYPq5LIKIQvY7+v3IeByyexMXZILBB4NYQ"
+        "sPwLAn///wvyOtRfOaws7wAAAABJRU5ErkJggg=="
+    ),
+    48: (
+        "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"
+        "YII="
+    ),
+    64: (
+        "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"
+        "TkSuQmCC"
+    ),
+}
+
+
+def icon_png_bytes(size: int) -> bytes:
+    """PNG do ícone GS no tamanho pedido (validado: assinatura + IHDR)."""
+    if size not in ICON_PNG_B64:
+        raise ValueError(f"tamanho de ícone não embutido: {size}")
+    data = base64.b64decode(ICON_PNG_B64[size])
+    if not data.startswith(b"\x89PNG\r\n\x1a\n") or data[12:16] != b"IHDR":
+        raise ValueError("ícone embutido corrompido (não é PNG)")
+    width, height = struct.unpack(">II", data[16:24])
+    if (width, height) != (size, size):
+        raise ValueError(f"ícone {size}px veio {width}x{height}")
+    return data
+
+
+def icon_ico_bytes(sizes: tuple[int, ...] = (16, 24, 32, 48, 64)) -> bytes:
+    """ICO (entradas PNG) montado dos PNGs embutidos, p/ iconbitmap."""
+    images = [(size, icon_png_bytes(size)) for size in sizes]
+    header = struct.pack("<HHH", 0, 1, len(images))
+    offset = len(header) + 16 * len(images)
+    entries, blobs = b"", b""
+    for size, img in images:
+        entries += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0,
+                               1, 32, len(img), offset)
+        blobs += img
+        offset += len(img)
+    return header + entries + blobs
+
+
+def titlebar_buttons(kind: str) -> tuple[str, ...]:
+    """Botões da barra própria por janela (splash é transitória)."""
+    if kind == "principal":
+        return ("minimizar", "maximizar", "fechar")
+    if kind == "splash":
+        return ("fechar",)
+    return ("minimizar", "fechar")  # ativação
+
+
+def titlebar_spec(theme: str, kind: str) -> dict:
+    """Cores/botões da barra de título mesclada com o tema."""
+    pal = theme_palette(theme)
+    return {"bg": pal["BG"], "fg": pal["FG"], "muted": pal["MUTED"],
+            "hover_bg": pal["BTN_BG"], "close_hover_bg": pal["ACCENT"],
+            "border": pal["CARD_EDGE"], "buttons": titlebar_buttons(kind),
+            "resizable": kind == "principal", "height": 42}
+
+
+def clamp_window_size(width: int, height: int,
+                      min_width: int = 900, min_height: int = 620
+                      ) -> tuple[int, int]:
+    return max(min_width, int(width)), max(min_height, int(height))
+
+
+def maximized_geometry(work_area: tuple[int, int, int, int]) -> str:
+    """Geometria Tk cobrindo a área útil (sem a barra de tarefas)."""
+    left, top, right, bottom = work_area
+    return f"{right - left}x{bottom - top}+{left}+{top}"
+
+
+def drag_geometry(width: int, height: int, start_x: int, start_y: int,
+                  dx: int, dy: int) -> str:
+    return f"{width}x{height}+{start_x + dx}+{start_y + dy}"
+
+
 def preferences_file() -> Path:
     return app_data_dir() / "preferencias.json"
 
@@ -2385,6 +2605,236 @@ def _safe_update_install() -> str:
         return f"Falha na atualização: {exc}"
 
 
+def _set_app_user_model_id() -> None:
+    """Windows: identidade própria p/ barra de tarefas usar o ícone GS
+    do .exe (e não agrupar/herdar o ícone padrão do Tk)."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "GSBoost.App")
+    except Exception:
+        pass
+
+
+_GS_IMAGE_REFS: list = []  # PhotoImages nunca liberadas (GC em outra
+# thread derruba o Tcl: "async handler deleted by the wrong thread")
+
+
+def _apply_window_icon(root) -> None:
+    """Ícone GS na janela, Alt+Tab e barra de tarefas (sem pena)."""
+    import tkinter as tk
+
+    try:
+        images = [tk.PhotoImage(data=ICON_PNG_B64[size])
+                  for size in (16, 24, 32, 48, 64)]
+        root.iconphoto(True, *images)
+        _GS_IMAGE_REFS.extend(images)
+    except Exception:
+        pass
+    if IS_WINDOWS:
+        try:
+            ico_path = app_data_dir() / "gsboost.ico"
+            data = icon_ico_bytes()
+            if not ico_path.exists() or ico_path.read_bytes() != data:
+                ico_path.write_bytes(data)
+            root.iconbitmap(default=str(ico_path))
+        except Exception:
+            pass
+
+
+def _windows_appwindow_style(root) -> None:
+    """Janela sem moldura continua na barra de tarefas (WS_EX_APPWINDOW
+    e sem WS_EX_TOOLWINDOW), com minimizar/restaurar pelo botão dela."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        if not hwnd:
+            hwnd = root.winfo_id()
+        gwl_exstyle = -20
+        ws_ex_appwindow, ws_ex_toolwindow = 0x00040000, 0x00000080
+        style = ctypes.windll.user32.GetWindowLongW(hwnd, gwl_exstyle)
+        style = (style | ws_ex_appwindow) & ~ws_ex_toolwindow
+        ctypes.windll.user32.SetWindowLongW(hwnd, gwl_exstyle, style)
+    except Exception:
+        pass
+
+
+def _frameless(root) -> bool:
+    """Remove a barra branca nativa. False = fallback p/ moldura nativa
+    (com o ícone GS já aplicado). GSBOOST_NATIVE_CHROME=1 força nativa."""
+    if os.environ.get("GSBOOST_NATIVE_CHROME") == "1":
+        return False
+    try:
+        root.overrideredirect(True)
+        root.update_idletasks()
+        _windows_appwindow_style(root)
+        return True
+    except Exception:
+        try:
+            root.overrideredirect(False)
+        except Exception:
+            pass
+        return False
+
+
+def _minimize_window(root) -> None:
+    if IS_WINDOWS:
+        try:
+            if root.overrideredirect():
+                # iconify direto em janela sem moldura não minimiza no
+                # Windows: devolve a moldura, minimiza e reaplica ao voltar
+                def on_map(_event=None) -> None:
+                    if root.state() == "normal":
+                        root.unbind("<Map>")
+                        root.overrideredirect(True)
+                        _windows_appwindow_style(root)
+                root.bind("<Map>", on_map)
+                root.overrideredirect(False)
+        except Exception:
+            pass
+    root.iconify()
+
+
+def _work_area(root) -> tuple[int, int, int, int]:
+    if IS_WINDOWS:
+        try:
+            import ctypes
+
+            class RECT(ctypes.Structure):
+                _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                            ("right", ctypes.c_long),
+                            ("bottom", ctypes.c_long)]
+            rect = RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(
+                    0x0030, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+                return rect.left, rect.top, rect.right, rect.bottom
+        except Exception:
+            pass
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
+def _add_resize_handles(root, pal: dict) -> None:
+    """Redimensionar arrastando borda direita, inferior e canto."""
+    import tkinter as tk
+
+    def start_resize(event, mode: str) -> None:
+        root._gs_resize = (mode, event.x_root, event.y_root,
+                           root.winfo_width(), root.winfo_height(),
+                           root.winfo_x(), root.winfo_y())
+
+    def do_resize(event) -> None:
+        mode, x0, y0, w0, h0, win_x, win_y = root._gs_resize
+        width = w0 + (event.x_root - x0) if "e" in mode else w0
+        height = h0 + (event.y_root - y0) if "s" in mode else h0
+        width, height = clamp_window_size(width, height)
+        root.geometry(f"{width}x{height}+{win_x}+{win_y}")
+
+    handles = []
+    for mode, cursor, place in (
+            ("e", "size_we", dict(relx=1.0, rely=0, anchor="ne",
+                                  width=6, relheight=1.0)),
+            ("s", "size_ns", dict(relx=0, rely=1.0, anchor="sw",
+                                  relwidth=1.0, height=6)),
+            ("se", "size_nw_se", dict(relx=1.0, rely=1.0, anchor="se",
+                                      width=16, height=16))):
+        try:
+            handle = tk.Frame(root, bg=pal["BG"], cursor=cursor)
+        except Exception:  # cursor desconhecido na plataforma
+            handle = tk.Frame(root, bg=pal["BG"])
+        handle.place(**place)
+        handle.bind("<ButtonPress-1>",
+                    lambda e, m=mode: start_resize(e, m))
+        handle.bind("<B1-Motion>", do_resize)
+        handles.append(handle)
+    root._gs_resize_handles = handles
+
+
+def _make_titlebar(root, theme_name: str, pal: dict, title: str,
+                   kind: str, on_close, on_theme_toggle=None):
+    """Barra de título própria no tema: ícone GS + título + (switch de
+    tema) + minimizar/maximizar/fechar. Arrastar move a janela."""
+    import tkinter as tk
+
+    spec = titlebar_spec(theme_name, kind)
+    bar = tk.Frame(root, bg=spec["bg"], height=spec["height"])
+    bar.pack(fill="x")
+    bar.pack_propagate(False)
+    tk.Frame(root, bg=spec["border"], height=1).pack(fill="x")
+
+    icon_img = tk.PhotoImage(data=ICON_PNG_B64[24])
+    icon_label = tk.Label(bar, image=icon_img, bg=spec["bg"])
+    icon_label.image = icon_img  # type: ignore[attr-defined]
+    _GS_IMAGE_REFS.append(icon_img)
+    icon_label.pack(side="left", padx=(10, 6))
+    title_label = tk.Label(bar, text=title, font=("Segoe UI", 10, "bold"),
+                           fg=spec["fg"], bg=spec["bg"])
+    title_label.pack(side="left")
+
+    state = {"maximized": False, "restore_geometry": None}
+    glyphs = {"minimizar": "─", "maximizar": "▢", "fechar": "✕"}
+    buttons: dict[str, tk.Label] = {}
+
+    def toggle_maximize(_event=None) -> None:
+        if state["maximized"]:
+            if state["restore_geometry"]:
+                root.geometry(state["restore_geometry"])
+            state["maximized"] = False
+            buttons["maximizar"].config(text="▢")
+        else:
+            state["restore_geometry"] = root.geometry()
+            root.geometry(maximized_geometry(_work_area(root)))
+            state["maximized"] = True
+            buttons["maximizar"].config(text="❐")
+
+    actions = {"minimizar": lambda: _minimize_window(root),
+               "maximizar": toggle_maximize, "fechar": on_close}
+    for name in reversed(spec["buttons"]):
+        btn = tk.Label(bar, text=glyphs[name], font=("Segoe UI", 11),
+                       fg=spec["muted"], bg=spec["bg"], width=5,
+                       cursor="hand2")
+        btn.pack(side="right", fill="y")
+        hover = (spec["close_hover_bg"] if name == "fechar"
+                 else spec["hover_bg"])
+        btn.bind("<Enter>", lambda _e, b=btn, h=hover, n=name: b.config(
+            bg=h, fg="#ffffff" if n == "fechar" else spec["fg"]))
+        btn.bind("<Leave>", lambda _e, b=btn: b.config(
+            bg=spec["bg"], fg=spec["muted"]))
+        btn.bind("<Button-1>", lambda _e, n=name: actions[n]())
+        buttons[name] = btn
+
+    if on_theme_toggle is not None:
+        _theme_switch(bar, theme_name, pal, on_theme_toggle,
+                      bg=spec["bg"]).pack(side="right", padx=6)
+
+    drag = {"x": 0, "y": 0, "win_x": 0, "win_y": 0}
+
+    def start_drag(event) -> None:
+        drag.update(x=event.x_root, y=event.y_root,
+                    win_x=root.winfo_x(), win_y=root.winfo_y())
+
+    def do_drag(event) -> None:
+        if state["maximized"]:
+            return
+        root.geometry(drag_geometry(
+            root.winfo_width(), root.winfo_height(),
+            drag["win_x"], drag["win_y"],
+            event.x_root - drag["x"], event.y_root - drag["y"]))
+
+    for widget in (bar, icon_label, title_label):
+        widget.bind("<ButtonPress-1>", start_drag)
+        widget.bind("<B1-Motion>", do_drag)
+        if kind == "principal":
+            widget.bind("<Double-Button-1>", toggle_maximize)
+    if spec["resizable"]:
+        root.after(50, lambda: _add_resize_handles(root, pal))
+    root._gs_titlebar = bar
+    return bar
+
+
 def _theme_switch(parent, theme_name: str, pal: dict, on_toggle,
                   bg: str | None = None):
     """Chave deslizante de tema: esquerda 🌙 dark, direita ☀ white.
@@ -2484,6 +2934,7 @@ class _LoadingIndicator:
         self.angle = 0
         self.offset = 0
         self.running = False
+        self._after_id = None
 
     def pack(self, **kw) -> None:
         self.frame.pack(**kw)
@@ -2502,6 +2953,12 @@ class _LoadingIndicator:
 
     def stop(self) -> None:
         self.running = False
+        if self._after_id is not None:
+            try:
+                self.canvas.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
 
     def _tick(self) -> None:
         if not self.running:
@@ -2522,7 +2979,10 @@ class _LoadingIndicator:
                                 max(2, x), 7, max(1, x - 3), 4,
                                 smooth=True, fill=pal["ACCENT"], outline="")
         self.offset += 9
-        self.canvas.after(30, self._tick)
+        try:
+            self._after_id = self.canvas.after(30, self._tick)
+        except Exception:
+            self.running = False
 
 
 def _compact_root(theme_name: str, title: str,
@@ -2535,10 +2995,12 @@ def _compact_root(theme_name: str, title: str,
     root.title(title)
     root.resizable(False, False)
     root.configure(bg=pal["BG"])
+    _apply_window_icon(root)
     root.geometry(centered_geometry(size[0], size[1],
                                     root.winfo_screenwidth(),
                                     root.winfo_screenheight()))
-    return root, pal
+    custom_chrome = _frameless(root)
+    return root, pal, custom_chrome
 
 
 def _logo_block(parent, pal: dict, bg: str, subtitle: str) -> None:
@@ -2567,14 +3029,11 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
     import queue as queue_module
     import tkinter as tk
 
-    root, pal = _compact_root(theme_name, f"{APP_NAME} — Ativação",
-                              ACTIVATION_WINDOW_SIZE)
+    root, pal, custom_chrome = _compact_root(
+        theme_name, f"{APP_NAME} — Ativação", ACTIVATION_WINDOW_SIZE)
     BG, FG, MUTED = pal["BG"], pal["FG"], pal["MUTED"]
     ACCENT, ACCENT2 = pal["ACCENT"], pal["ACCENT2"]
     result = {"kind": "closed", "theme": theme_name}
-
-    top = tk.Frame(root, bg=BG)
-    top.pack(fill="x", padx=14, pady=(10, 0))
 
     def switch_theme() -> None:
         new_theme = "white" if theme_name == "dark" else "dark"
@@ -2582,7 +3041,14 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
         result.update(kind="theme", theme=new_theme)
         root.destroy()
 
-    _theme_switch(top, theme_name, pal, switch_theme).pack(side="right")
+    if custom_chrome:
+        _make_titlebar(root, theme_name, pal, f"{APP_NAME} — Ativação",
+                       "ativacao", root.destroy,
+                       on_theme_toggle=switch_theme)
+    else:  # fallback: moldura nativa + switch no corpo
+        top = tk.Frame(root, bg=BG)
+        top.pack(fill="x", padx=14, pady=(10, 0))
+        _theme_switch(top, theme_name, pal, switch_theme).pack(side="right")
     _logo_block(root, pal, BG, "Ativação por key")
 
     expired = lic_status.get("motivo") == "expirada"
@@ -2699,11 +3165,19 @@ def _splash_window(theme_name: str) -> bool:
     """Splash compacta ao abrir já ativado. False se o usuário fechar."""
     import tkinter as tk
 
-    root, pal = _compact_root(theme_name, APP_NAME, SPLASH_WINDOW_SIZE)
+    root, pal, custom_chrome = _compact_root(
+        theme_name, APP_NAME, SPLASH_WINDOW_SIZE)
     BG = pal["BG"]
     state = {"closed": False}
-    root.protocol("WM_DELETE_WINDOW",
-                  lambda: (state.update(closed=True), root.destroy()))
+
+    def close_splash() -> None:
+        state.update(closed=True)
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close_splash)
+    if custom_chrome:
+        _make_titlebar(root, theme_name, pal, APP_NAME, "splash",
+                       close_splash)
     _logo_block(root, pal, BG, "Diagnóstico primeiro · otimização transparente")
     loading = _LoadingIndicator(root, pal, BG)
     loading.pack(pady=(18, 0))
@@ -2729,6 +3203,7 @@ def _splash_window(theme_name: str) -> bool:
 
 
 def launch_gui() -> None:
+    _set_app_user_model_id()
     theme = load_theme()
     while True:
         status = license_status()
@@ -2773,6 +3248,19 @@ def _launch_gui_once(theme_name: str) -> str | None:
     root.geometry("1020x720")
     root.minsize(900, 620)
     root.configure(bg=BG)
+    _apply_window_icon(root)
+    custom_chrome = _frameless(root)
+
+    def toggle_theme() -> None:
+        new_theme = "white" if theme_name == "dark" else "dark"
+        save_theme(new_theme)
+        restart["theme"] = new_theme
+        root.destroy()
+
+    if custom_chrome:
+        _make_titlebar(root, theme_name, pal, f"{APP_NAME} {VERSION}",
+                       "principal", root.destroy,
+                       on_theme_toggle=toggle_theme)
 
     outputs: dict[str, scrolledtext.ScrolledText] = {}
     page_status: dict[str, tk.Label] = {}
@@ -2800,14 +3288,9 @@ def _launch_gui_once(theme_name: str) -> str | None:
              font=("Segoe UI", 9, "bold"), fg=MUTED, bg=BG).pack(
                  side="right", padx=10)
 
-    def toggle_theme() -> None:
-        new_theme = "white" if theme_name == "dark" else "dark"
-        save_theme(new_theme)
-        restart["theme"] = new_theme
-        root.destroy()
-
-    _theme_switch(header, theme_name, pal, toggle_theme).pack(
-        side="right", padx=4)
+    if not custom_chrome:  # fallback nativo: switch fica no cabeçalho
+        _theme_switch(header, theme_name, pal, toggle_theme).pack(
+            side="right", padx=4)
     status = tk.Label(root, text="Pronto.", font=("Segoe UI", 9),
                       fg=MUTED, bg=BG)
     status.pack(side="bottom", anchor="w", padx=18, pady=(2, 10))

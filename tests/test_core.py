@@ -100,10 +100,10 @@ def test_validate_manifest_exige_sha256():
                            "sha256": "a" * 64})
 
 
-def test_version_0_5_0():
+def test_version_0_5_1():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.0"
-    assert is_newer(VERSION, "0.4.1")
+    assert VERSION == "0.5.1"
+    assert is_newer(VERSION, "0.5.0")
 
 
 SECRET_TESTE = "segredo-de-teste"
@@ -768,3 +768,42 @@ def test_avisos_visao_geral_gentis():
     assert gb.build_home_notices({}) == []
     assert gb._driver_date_iso("20240912000000.000000-180") == "2024-09-12"
     assert gb._driver_date_iso(None) is None
+
+
+def test_icone_gs_embutido_valido():
+    import struct
+    import gabriel_boost as gb
+    for size in (16, 24, 32, 48, 64):
+        data = gb.icon_png_bytes(size)
+        assert data.startswith(b"\x89PNG\r\n\x1a\n")
+        assert struct.unpack(">II", data[16:24]) == (size, size)
+    try:
+        gb.icon_png_bytes(999)
+        raise AssertionError("tamanho não embutido deveria falhar")
+    except ValueError:
+        pass
+    ico = gb.icon_ico_bytes()
+    reserved, kind, count = struct.unpack("<HHH", ico[:6])
+    assert (reserved, kind, count) == (0, 1, 5)
+    for i in range(count):  # cada entrada aponta p/ um PNG válido
+        entry = ico[6 + 16 * i:6 + 16 * (i + 1)]
+        img_size, offset = struct.unpack("<II", entry[8:16])
+        assert ico[offset:offset + 8] == b"\x89PNG\r\n\x1a\n"
+        assert offset + img_size <= len(ico)
+
+
+def test_barra_titulo_propria_temas_e_botoes():
+    import gabriel_boost as gb
+    dark = gb.titlebar_spec("dark", "principal")
+    white = gb.titlebar_spec("white", "principal")
+    assert dark["bg"] == gb.theme_palette("dark")["BG"] != white["bg"]
+    assert dark["buttons"] == ("minimizar", "maximizar", "fechar")
+    assert dark["resizable"] is True
+    assert gb.titlebar_buttons("ativacao") == ("minimizar", "fechar")
+    assert gb.titlebar_buttons("splash") == ("fechar",)
+    assert gb.titlebar_spec("dark", "ativacao")["resizable"] is False
+    # geometria: maximizar cobre a área útil, arrastar desloca, resize clampa
+    assert gb.maximized_geometry((0, 0, 1920, 1040)) == "1920x1040+0+0"
+    assert gb.drag_geometry(420, 470, 100, 80, 15, -5) == "420x470+115+75"
+    assert gb.clamp_window_size(500, 400) == (900, 620)
+    assert gb.clamp_window_size(1200, 800) == (1200, 800)
