@@ -292,10 +292,9 @@ STATIC_TWEAKS: tuple[Tweak, ...] = (
     Tweak(
         id="sticky_filter_keys_off",
         title="Atalhos de acessibilidade desligados (Shift 5x)",
-        description="Desliga o atalho/pop-up das Teclas de Aderência ao apertar "
-                    "Shift 5x (e os atalhos de Filtragem/Alternância). Vale na "
-                    "hora, sem relogar; a função continua disponível nas "
-                    "Configurações do Windows.",
+        description="Desliga o atalho/pop-up do Shift 5x (Teclas de "
+                    "Aderência, Filtragem e Alternância). Vale na hora, sem "
+                    "relogar; a função continua nas Configurações.",
         evidence="alta (evita interrupção)",
         default=False,
         values=(
@@ -4611,6 +4610,100 @@ def evidence_tone(evidence: str) -> str:
     return "muted"
 
 
+# ---- layout do card de tweak (altura dinâmica) ----
+# Antes o card tinha altura fixa (90px) e os chips iam sempre em
+# y=58: descrição longa quebrava em 2 linhas e o chip de evidência
+# sobrepunha a segunda linha (bug real no card do Shift 5x). Agora a
+# altura cresce conforme título/descrição medidos na largura real e
+# os chips ficam sempre abaixo do texto, com respiro.
+CARD_CHIP_HEIGHT = 20
+CARD_CHIP_ROW_GAP = 6
+
+
+def tweak_card_layout(title_height: float, description_height: float,
+                      chip_rows: int = 1) -> dict:
+    """Posições/altura do card a partir das alturas medidas do texto.
+
+    Com título e descrição de 1 linha reproduz o visual clássico
+    (chips em y=58, card de 90px); cada linha extra empurra os chips
+    e a altura do card, sem sobrepor nada.
+    """
+    title_y = 14
+    description_y = title_y + max(0, round(title_height)) + 5
+    description_bottom = description_y + max(0, round(description_height))
+    rows = max(0, int(chip_rows))
+    if rows:
+        chips_y = max(58, description_bottom + 7)
+        chips_bottom = (chips_y + rows * CARD_CHIP_HEIGHT
+                        + (rows - 1) * CARD_CHIP_ROW_GAP)
+        height = chips_bottom + 12
+    else:
+        chips_y = description_bottom + 7
+        height = description_bottom + 14
+    return {"title_y": title_y, "description_y": description_y,
+            "description_bottom": description_bottom,
+            "chips_y": chips_y, "height": max(90, height)}
+
+
+def wrapped_line_count(text: str, width_px: float,
+                       char_width_px: float = 6.5) -> int:
+    """Estimativa de linhas ao quebrar `text` em `width_px` (a GUI usa
+    a medição real da fonte; isto serve de referência/teste)."""
+    import textwrap
+
+    chars = max(10, int(width_px // char_width_px))
+    lines = textwrap.wrap(text or "", width=chars) or [""]
+    return len(lines)
+
+
+def chip_row_count(chip_widths: list[float], available_width: float,
+                   gap: int = 6) -> int:
+    """Quantas linhas os chips ocupam quebrando em `available_width`."""
+    rows = 1
+    x = 0.0
+    for width in chip_widths:
+        if x and x + width > available_width:
+            rows += 1
+            x = 0.0
+        x += width + gap
+    return rows if chip_widths else 0
+
+
+# ---- animação do toggle (estado final garantido) ----
+# Antes cada set_state disparava uma cadeia de after() sem cancelar a
+# anterior: cliques rápidos (ou sync de outra página) criavam duas
+# animações com alvos opostos que se anulavam e a bolinha travava no
+# meio, nem ON nem OFF (bug real do Gabriel). Agora há uma animação
+# só, com cancelamento, e qualquer redesenho externo assenta a
+# bolinha no estado real se não houver animação saudável em curso.
+def toggle_target_position(state: bool) -> float:
+    return 1.0 if state else 0.0
+
+
+def toggle_animation_step(position: float,
+                          target: float) -> tuple[float, bool]:
+    """Um passo da animação; (nova posição, terminou?). Ao terminar a
+    posição é exatamente o alvo (0.0 ou 1.0), nunca um meio-termo."""
+    position = min(1.0, max(0.0, float(position)))
+    target = min(1.0, max(0.0, float(target)))
+    new = position + (target - position) * 0.35
+    if abs(new - target) < 0.02:
+        return target, True
+    return new, False
+
+
+def toggle_redraw_position(position: float, state: bool,
+                           animating_target: float | None) -> float:
+    """Posição da bolinha num redesenho externo (Configure, refresh,
+    troca de página/tema): se há animação em curso rumo ao estado
+    real, ela continua e conclui; senão (sem animação, ou animação
+    velha rumo ao estado errado) assenta direto no estado real."""
+    target = toggle_target_position(state)
+    if animating_target is not None and animating_target == target:
+        return min(1.0, max(0.0, float(position)))
+    return target
+
+
 def _round_rect(canvas, x1, y1, x2, y2, radius, **kwargs):
     """Retângulo arredondado de verdade (arcos), não polígono suavizado."""
     radius = max(0, min(radius, (x2 - x1) / 2, (y2 - y1) / 2))
@@ -6777,9 +6870,15 @@ def _launch_gui_once(theme_name: str) -> str | None:
                      initial: bool, on_change) -> None:
             self.canvas, self.x, self.y = parent, x, y
             self.state = bool(initial)
-            self.pos = 1.0 if self.state else 0.0
+            self.pos = toggle_target_position(self.state)
             self.on_change = on_change
             self.busy = False
+            # uma animação por vez: id do after + geração para
+            # ignorar callbacks de animações canceladas
+            self._after_id = None
+            self._anim_target: float | None = None
+            self._anim_generation = 0
+            self._anim_frames = 0
             self.draw()
             parent.tag_bind("toggle", "<Button-1>", self._click)
 
@@ -6813,56 +6912,137 @@ def _launch_gui_once(theme_name: str) -> str | None:
                           fill=ACCENT if self.state else pal["FAINT"],
                           font=("Segoe UI", 8, "bold"), tags="toggle")
 
-        def _animate(self, target: float) -> None:
-            self.pos += (target - self.pos) * 0.35
-            if abs(self.pos - target) < 0.02:
+        def _cancel_animation(self) -> None:
+            self._anim_generation += 1
+            if self._after_id is not None:
+                try:
+                    self.canvas.after_cancel(self._after_id)
+                except Exception:
+                    pass
+                self._after_id = None
+            self._anim_target = None
+
+        def _animate(self, target: float, generation: int) -> None:
+            if generation != self._anim_generation:
+                return  # animação velha, substituída: não mexe em nada
+            self._after_id = None
+            self._anim_frames += 1
+            self.pos, done = toggle_animation_step(self.pos, target)
+            # watchdog: mesmo se algo estranho acontecer, assenta no
+            # estado final em vez de ficar no meio para sempre
+            if done or self._anim_frames > 40:
                 self.pos = target
+                self._anim_target = None
                 self.draw()
                 return
-            self.draw()
-            self.canvas.after(16, lambda: self._animate(target))
+            try:
+                self.draw()
+                self._after_id = self.canvas.after(
+                    16, lambda: self._animate(target, generation))
+            except Exception:
+                # canvas destruído no meio (troca de tema/página):
+                # assenta no estado real e encerra a cadeia
+                self.pos = target
+                self._anim_target = None
 
         def set_state(self, value: bool, animate: bool = True) -> None:
             self.state = bool(value)
+            target = toggle_target_position(self.state)
+            # cancela qualquer animação anterior (alvo velho) antes
+            # de começar outra: nunca duas cadeias disputando a bolinha
+            self._cancel_animation()
             # faixa accent do card acompanha mesmo vindo de outra pagina
             if hasattr(self.canvas, "_draw_card"):
                 self.canvas._card_active = self.state  # type: ignore[attr-defined]
                 self.canvas._draw_card()  # type: ignore[attr-defined]
-            if animate:
-                self._animate(1.0 if value else 0.0)
+            if animate and self.pos != target:
+                self._anim_target = target
+                self._anim_frames = 0
+                self._animate(target, self._anim_generation)
             else:
-                self.pos = 1.0 if value else 0.0
+                self.pos = target
                 self.draw()
+
+        def redraw(self) -> None:
+            """Redesenho externo (Configure/refresh/on_change): mantém
+            animação saudável rumo ao estado real; sem ela, assenta a
+            bolinha direto no estado real — nunca no meio."""
+            target = toggle_target_position(self.state)
+            settled = toggle_redraw_position(self.pos, self.state,
+                                             self._anim_target)
+            if settled == target and self._anim_target != target:
+                self._cancel_animation()
+            self.pos = settled
+            self.draw()
 
         def _click(self, _event=None) -> None:
             if self.busy or not self.enabled:
                 return
             new_value = not self.state
             self.set_state(new_value)
+            self.busy = True
             try:
                 ok = self.on_change(new_value)
             except Exception as exc:  # nunca deixar a UI quebrada
                 ok = False
                 messagebox.showerror(APP_NAME, f"Falha ao alternar: {exc}")
+            finally:
+                self.busy = False
             if not ok:
                 self.set_state(not new_value)
 
     def _card_content(card: tk.Canvas, title: str, description: str,
                       chips: list[tuple[str, str]]) -> None:
-        """Titulo + descricao + chips, redesenhados na largura real."""
+        """Titulo + descricao + chips, redesenhados na largura real.
+
+        Altura dinâmica: título/descrição são medidos com a fonte de
+        verdade na largura atual (wrap incluído) e os chips vão
+        sempre abaixo do texto — descrição longa não fica mais
+        embaixo do chip de evidência."""
         card.delete("content")
         w = card.winfo_width()
         if w < 120:
             return
         text_w = max(240, w - 170)
-        card.create_text(20, 14, anchor="nw", text=title, fill=FG,
-                         font=("Segoe UI", 10, "bold"), tags="content")
-        card.create_text(20, 36, anchor="nw", text=description,
-                         fill=MUTED, font=("Segoe UI", 9), width=text_w,
+
+        def measured_height(text: str, font) -> int:
+            probe = card.create_text(20, -200, anchor="nw", text=text,
+                                     font=font, width=text_w)
+            bbox = card.bbox(probe)
+            card.delete(probe)
+            return (bbox[3] - bbox[1]) if bbox else 15
+
+        title_h = measured_height(title, ("Segoe UI", 10, "bold"))
+        desc_h = measured_height(description, ("Segoe UI", 9))
+        # largura de cada chip (mesma conta do _chip) p/ quebrar linha
+        chip_widths = []
+        for text, _tone in chips:
+            probe = card.create_text(0, -200, text=text,
+                                     font=("Segoe UI", 8, "bold"))
+            bbox = card.bbox(probe)
+            card.delete(probe)
+            chip_widths.append(((bbox[2] - bbox[0]) if bbox
+                                else len(text) * 6) + 16)
+        rows = chip_row_count(chip_widths, text_w)
+        layout = tweak_card_layout(title_h, desc_h, rows)
+        if getattr(card, "_card_height", None) != layout["height"]:
+            card._card_height = layout["height"]  # type: ignore[attr-defined]
+            card.configure(height=layout["height"])
+            if hasattr(card, "_draw_card"):
+                card._draw_card()  # type: ignore[attr-defined]
+        card.create_text(20, layout["title_y"], anchor="nw", text=title,
+                         fill=FG, font=("Segoe UI", 10, "bold"),
+                         width=text_w, tags="content")
+        card.create_text(20, layout["description_y"], anchor="nw",
+                         text=description, fill=MUTED,
+                         font=("Segoe UI", 9), width=text_w,
                          tags="content")
-        x = 20
-        for text, tone in chips:
-            x += _chip(card, x, 58, text, pal, tone=tone,
+        x, y = 20, layout["chips_y"]
+        for (text, tone), chip_w in zip(chips, chip_widths):
+            if x > 20 and x + chip_w > 20 + text_w:
+                x = 20
+                y += CARD_CHIP_HEIGHT + CARD_CHIP_ROW_GAP
+            x += _chip(card, x, y, text, pal, tone=tone,
                        tags="content") + 6
 
     def tweak_card(frame: tk.Frame, tweak: Tweak, key: str,
@@ -6888,7 +7068,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             _card_content(card, tweak.title,
                           description or tweak.description, chips)
             if "toggle" in instance:
-                instance["toggle"].draw()
+                instance["toggle"].redraw()
             msg = (f"{'Ligado' if enabled else 'Desligado'}: {tweak.title}."
                    + (" Vale após reiniciar o PC — configure tudo e "
                       "reinicie uma vez no final."
@@ -6906,7 +7086,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
             if "toggle" in instance:
                 t = instance["toggle"]
                 t.x = max(300, card.winfo_width() - 78)
-                t.draw()
+                t.y = max(14, (card._card_height - Toggle.H) // 2)
+                t.redraw()
             else:
                 existing = toggles.get(tweak.id) or []
                 initial = (existing[0].state if existing else
@@ -6917,7 +7098,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 _card_content(card, tweak.title,
                               description or tweak.description, chips)
                 toggle = Toggle(
-                    card, max(300, card.winfo_width() - 78), 30,
+                    card, max(300, card.winfo_width() - 78),
+                    max(14, (card._card_height - Toggle.H) // 2),
                     initial, on_change)
                 instance["toggle"] = toggle
                 toggles.setdefault(tweak.id, []).append(toggle)
@@ -6942,7 +7124,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             card._draw_card()  # type: ignore[attr-defined]
             _card_content(card, title, description, chips)
             if "toggle" in instance:
-                instance["toggle"].draw()
+                instance["toggle"].redraw()
             refresh_admin_log()
             return True
 
@@ -6951,13 +7133,15 @@ def _launch_gui_once(theme_name: str) -> str | None:
             if "toggle" in instance:
                 t = instance["toggle"]
                 t.x = max(300, card.winfo_width() - 78)
-                t.draw()
+                t.y = max(14, (card._card_height - Toggle.H) // 2)
+                t.redraw()
             else:
                 card._card_active = bool(initial)  # type: ignore[attr-defined]
                 card._draw_card()  # type: ignore[attr-defined]
                 _card_content(card, title, description, chips)
                 toggle = Toggle(card, max(300, card.winfo_width() - 78),
-                                30, bool(initial), change)
+                                max(14, (card._card_height - Toggle.H) // 2),
+                                bool(initial), change)
                 if initial is None:
                     toggle.enabled = False
                 instance["toggle"] = toggle
@@ -6982,7 +7166,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             card._draw_card()  # type: ignore[attr-defined]
             _card_content(card, title, desc, chips)
             if "toggle" in instance:
-                instance["toggle"].draw()
+                instance["toggle"].redraw()
             page_message(key, f"{'Ligado' if enabled else 'Desligado'}: "
                               "plano de energia Desempenho Máximo. "
                               "Detalhes no log do Administrador.")
@@ -6995,7 +7179,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
             if "toggle" in instance:
                 t = instance["toggle"]
                 t.x = max(300, card.winfo_width() - 78)
-                t.draw()
+                t.y = max(14, (card._card_height - Toggle.H) // 2)
+                t.redraw()
             else:
                 existing = toggles.get("power_plan") or []
                 initial = (existing[0].state if existing else
@@ -7004,7 +7189,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 card._draw_card()  # type: ignore[attr-defined]
                 _card_content(card, title, desc, chips)
                 toggle = Toggle(
-                    card, max(300, card.winfo_width() - 78), 30,
+                    card, max(300, card.winfo_width() - 78),
+                    max(14, (card._card_height - Toggle.H) // 2),
                     initial, power_change)
                 instance["toggle"] = toggle
                 toggles.setdefault("power_plan", []).append(toggle)

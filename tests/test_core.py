@@ -1749,3 +1749,62 @@ def test_acessibilidade_plano_spi_broadcast():
     assert plan_padrao[0] == (SPI_SETSTICKYKEYS, (510,))
     assert plan_padrao[1][1][0] == 126
     assert plan_padrao[2] == (SPI_SETTOGGLEKEYS, (62,))
+
+
+def test_card_tweak_altura_dinamica_sem_sobrepor_chips():
+    from gabriel_boost import tweak_card_layout, wrapped_line_count
+    # 1 linha de título (~17px) + 1 de descrição (~15px): visual clássico
+    um = tweak_card_layout(17, 15, chip_rows=1)
+    assert um["chips_y"] == 58 and um["height"] == 90
+    # descrição em 2 linhas (bug do Shift 5x): chips descem, card cresce
+    dois = tweak_card_layout(17, 30, chip_rows=1)
+    assert dois["chips_y"] >= dois["description_bottom"] + 7
+    assert dois["height"] == dois["chips_y"] + 20 + 12
+    assert dois["height"] > um["height"]
+    # 3 linhas e título em 2 linhas: continua sem sobrepor
+    tres = tweak_card_layout(34, 45, chip_rows=1)
+    assert tres["description_y"] > um["description_y"]
+    assert tres["chips_y"] >= tres["description_bottom"] + 7
+    assert tres["height"] > dois["height"]
+    # chips quebrando em 2 linhas também aumentam o card
+    chips2 = tweak_card_layout(17, 15, chip_rows=2)
+    assert chips2["height"] == um["height"] + 20 + 6
+    # a descrição real do Shift 5x quebra em 2+ linhas nas larguras do app
+    from gabriel_boost import STATIC_TWEAKS
+    sticky = next(t for t in STATIC_TWEAKS
+                  if t.id == "sticky_filter_keys_off")
+    assert wrapped_line_count(sticky.description, 810) >= 2
+    assert wrapped_line_count(sticky.description, 490) >= 2
+    assert wrapped_line_count("curta", 810) == 1
+
+
+def test_card_tweak_chips_quebram_linha():
+    from gabriel_boost import chip_row_count
+    assert chip_row_count([], 500) == 0
+    assert chip_row_count([200, 60, 140], 500) == 1
+    assert chip_row_count([200, 60, 140], 300) == 2
+    assert chip_row_count([600], 300) == 1  # chip maior que a linha: 1 linha
+
+
+def test_toggle_animacao_sempre_termina_no_estado_final():
+    from gabriel_boost import (toggle_animation_step,
+                               toggle_redraw_position,
+                               toggle_target_position)
+    assert toggle_target_position(True) == 1.0
+    assert toggle_target_position(False) == 0.0
+    # animando de qualquer posição, termina exatamente no alvo
+    for start in (0.0, 0.35, 0.5, 0.9, 1.0):
+        for target in (0.0, 1.0):
+            pos, done, frames = start, False, 0
+            while not done and frames < 40:
+                pos, done = toggle_animation_step(pos, target)
+                frames += 1
+            assert done and pos == target
+    # redesenho sem animação: assenta no estado real (cura o meio)
+    assert toggle_redraw_position(0.5, True, None) == 1.0
+    assert toggle_redraw_position(0.5, False, None) == 0.0
+    # redesenho com animação velha rumo ao estado errado: assenta
+    assert toggle_redraw_position(0.5, True, 0.0) == 1.0
+    # redesenho com animação saudável rumo ao estado real: mantém
+    assert toggle_redraw_position(0.5, True, 1.0) == 0.5
+    assert toggle_redraw_position(0.5, False, 0.0) == 0.5

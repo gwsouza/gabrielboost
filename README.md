@@ -612,3 +612,16 @@ limpo". Clicar nela não faz nada (cursor de seta) e o chip `admin`
 some quando a categoria está vazia. Categorias com arquivos seguem
 marcáveis/desmarcáveis normalmente, e **Marcar tudo** só marca as
 que têm conteúdo.
+
+### Correção v0.5.5 — card de tweak: altura dinâmica + toggle que assenta
+
+Dois bugs reais no card "Atalhos de acessibilidade desligados
+(Shift 5x)": o chip de evidência sobrepunha a segunda linha da
+descrição (card de altura fixa, chips em posição fixa) e o toggle
+travava no meio, nem ON nem OFF (animações concorrentes com alvos
+opostos se anulavam). Agora todo card de tweak mede título e
+descrição na largura real e cresce conforme as linhas, com os chips
+sempre abaixo do texto (quebrando de linha se preciso); e o toggle
+tem uma animação só, com cancelamento da anterior — redesenho,
+refresh ou troca de página/tema assentam a bolinha no estado real,
+nunca no meio.
