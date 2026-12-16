@@ -601,3 +601,14 @@ nunca fechava. Correção:
   acende em vermelho neon no hover/arrastar, sem setinhas; some
   quando o conteúdo cabe na página. Arrastar o thumb e clique no
   trilho (salta uma página) funcionam.
+
+### Correção v0.5.5 — Limpeza: categoria vazia é "✓ limpo"
+
+Na página Limpeza, categoria com 0 arquivos aparecia com um checkbox
+desmarcado impossível de marcar — parecia bug. Agora categoria vazia
+não tem checkbox: o card fica mais apagado, com selo verde
+"✓ limpo" no lugar do checkbox e o texto "Nada encontrado — já está
+limpo". Clicar nela não faz nada (cursor de seta) e o chip `admin`
+some quando a categoria está vazia. Categorias com arquivos seguem
+marcáveis/desmarcáveis normalmente, e **Marcar tudo** só marca as
+que têm conteúdo.

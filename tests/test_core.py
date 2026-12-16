@@ -1378,10 +1378,38 @@ def test_lol_config_com_backup(tmp_path):
 # duas instâncias abertas, ambas na versão velha.
 # ---------------------------------------------------------------------------
 
-def test_version_0_5_4():
+def test_version_0_5_5():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.4"
-    assert is_newer(VERSION, "0.5.3")
+    assert VERSION == "0.5.5"
+    assert is_newer(VERSION, "0.5.4")
+
+
+def test_limpeza_categoria_vazia_e_limpo_sem_checkbox():
+    # v0.5.5: categoria com 0 arquivos não é "desmarcada travada" —
+    # é "limpo" (selo verde, sem checkbox); Marcar tudo (= seleção
+    # inicial) só marca categorias com conteúdo.
+    from gabriel_boost import (cleanup_category_state,
+                               cleanup_initial_selection,
+                               cleanup_toggle_selection)
+    scan = [
+        {"id": "temp", "arquivos": 0, "mb": 0.0},
+        {"id": "prefetch", "arquivos": 0, "mb": 0.0, "admin": True},
+        {"id": "shaders", "arquivos": 17, "mb": 18.7},
+        {"id": "logs", "arquivos": 59, "mb": 1.2, "admin": True},
+    ]
+    # vazia é "limpo" mesmo sendo admin e sem elevação
+    assert cleanup_category_state(scan[0], admin=False) == "limpo"
+    assert cleanup_category_state(scan[1], admin=False) == "limpo"
+    assert cleanup_category_state(scan[1], admin=True) == "limpo"
+    assert cleanup_category_state(scan[2], admin=False) == "marcavel"
+    assert cleanup_category_state(scan[3], admin=False) == "admin"
+    assert cleanup_category_state(scan[3], admin=True) == "marcavel"
+    # Marcar tudo nunca inclui vazia; clicar numa vazia não muda nada
+    assert cleanup_initial_selection(scan, admin=True) == {
+        "shaders", "logs"}
+    assert cleanup_initial_selection(scan, admin=False) == {"shaders"}
+    assert cleanup_toggle_selection({"shaders"}, scan[0],
+                                    admin=True) == {"shaders"}
 
 
 def test_update_decision_banner_e_dispensar():
@@ -1474,7 +1502,7 @@ def test_prepare_update_baixa_ao_lado_do_exe_e_confere_sha(
     import gabriel_boost as gb
 
     payload = b"exe-novo-de-teste"
-    manifest = {"version": "0.5.5", "url": "https://x/GSBoost.exe",
+    manifest = {"version": "9.9.9", "url": "https://x/GSBoost.exe",
                 "sha256": hashlib.sha256(payload).hexdigest(),
                 "notes": ""}
     monkeypatch.setattr(gb, "fetch_manifest", lambda url=None: manifest)
@@ -1515,7 +1543,7 @@ def test_prepare_update_baixa_ao_lado_do_exe_e_confere_sha(
 
 def test_prepare_update_recusa_sha_divergente(tmp_path, monkeypatch):
     import gabriel_boost as gb
-    manifest = {"version": "0.5.5", "url": "https://x/GSBoost.exe",
+    manifest = {"version": "9.9.9", "url": "https://x/GSBoost.exe",
                 "sha256": "a" * 64, "notes": ""}
     monkeypatch.setattr(gb, "fetch_manifest", lambda url=None: manifest)
     monkeypatch.setattr(gb, "log_event", lambda *a, **k: None)

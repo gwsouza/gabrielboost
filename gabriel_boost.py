@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.4 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.5 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.4"
+VERSION = "0.5.5"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -3444,6 +3444,22 @@ def cleanup_category_enabled(category: dict, admin: bool) -> bool:
     administrador, o app está elevado."""
     return bool(category.get("arquivos")) and \
         (admin or not category.get("admin"))
+
+
+def cleanup_category_state(category: dict, admin: bool) -> str:
+    """Estado visual de uma categoria na página Limpeza.
+
+    - "limpo": 0 arquivos — sem checkbox, selo verde "✓ limpo"
+      (checkbox desmarcado impossível de marcar parecia bug);
+    - "admin": tem arquivos, mas exige elevação e o app não está
+      elevado — checkbox desabilitado com explicação;
+    - "marcavel": tem arquivos e pode marcar/desmarcar.
+    """
+    if not category.get("arquivos"):
+        return "limpo"
+    if category.get("admin") and not admin:
+        return "admin"
+    return "marcavel"
 
 
 def cleanup_initial_selection(scan: list[dict], admin: bool) -> set[str]:
@@ -7905,37 +7921,52 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 if w < 160:
                     return
                 selected = c["id"] in clean_state["selected"]
-                _round_rect(r, 1, 1, w - 1, 57, RADIUS["md"], fill=CARD,
+                state = cleanup_category_state(c, clean_state["admin"])
+                empty = state == "limpo"
+                # Categoria vazia: card apagado e SEM checkbox (um
+                # checkbox desmarcado impossível de marcar parecia
+                # bug) — no lugar, selo verde "✓ limpo".
+                _round_rect(r, 1, 1, w - 1, 57, RADIUS["md"],
+                            fill=_blend_hex(CARD, BG, 0.55) if empty
+                            else CARD,
                             outline=ACCENT if selected
                             else pal["BORDER"], width=1)
-                _round_rect(r, 14, 18, 36, 40, 6,
-                            fill=ACCENT if selected else pal["CHIP_BG"],
-                            outline="" if selected
-                            else pal["BORDER_STRONG"], width=1)
-                if selected:
-                    r.create_line(19, 29, 23, 34, 31, 23, fill="#ffffff",
-                                  width=3, capstyle="round",
-                                  joinstyle="round")
-                r.create_text(48, 16, anchor="w", text=c["titulo"],
+                text_x = 48
+                if empty:
+                    chip_w = _chip(r, 14, 19, "✓ limpo", pal, tone="ok")
+                    text_x = 14 + chip_w + 12
+                else:
+                    _round_rect(r, 14, 18, 36, 40, 6,
+                                fill=ACCENT if selected
+                                else pal["CHIP_BG"],
+                                outline="" if selected
+                                else pal["BORDER_STRONG"], width=1)
+                    if selected:
+                        r.create_line(19, 29, 23, 34, 31, 23,
+                                      fill="#ffffff", width=3,
+                                      capstyle="round",
+                                      joinstyle="round")
+                r.create_text(text_x, 16, anchor="w", text=c["titulo"],
                               fill=FG if en else MUTED,
                               font=("Segoe UI", 10, "bold"))
                 description = c["descricao"]
-                if c.get("admin") and not clean_state["admin"]:
+                if empty:
+                    description = "Nada encontrado — já está limpo."
+                elif state == "admin":
                     description = ("Requer administrador — rode o "
                                    "GS Boost como administrador para "
                                    "incluir esta categoria.")
-                elif not c["arquivos"]:
-                    description = "Nada encontrado nesta categoria."
-                r.create_text(48, 36, anchor="w",
-                              text=truncate_text(description,
-                                                 max(24, (w - 260) // 6)),
+                r.create_text(text_x, 36, anchor="w",
+                              text=truncate_text(
+                                  description,
+                                  max(24, (w - 260 - text_x) // 6)),
                               fill=MUTED, font=("Segoe UI", 8))
                 size_text = (f"{c['arquivos']} arquivo(s) · "
                              f"{c['mb']:.1f} MB")
                 r.create_text(w - 16, 20, anchor="e", text=size_text,
                               fill=FG if c["arquivos"] else MUTED,
                               font=("Segoe UI", 10, "bold"))
-                if c.get("admin"):
+                if c.get("admin") and not empty:
                     _chip(r, w - 76, 34, "admin", pal, tone="warn")
 
             def toggle_row(_event=None, c=category) -> None:
