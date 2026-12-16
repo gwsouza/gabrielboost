@@ -1678,3 +1678,46 @@ def test_scrollbar_thumb_geometry_e_arrastar():
     # fora dos limites trava nas pontas
     assert scrollbar_fraction_for_thumb_top(600, 298, -50) == 0.0
     assert scrollbar_fraction_for_thumb_top(600, 298, 9999) == 1.0
+
+
+def test_acessibilidade_flags_e_bits_do_atalho():
+    from gabriel_boost import (STATIC_TWEAKS, accessibility_hotkey_off)
+    tweak = next(t for t in STATIC_TWEAKS
+                 if t.id == "sticky_filter_keys_off")
+    # valores gravados: padrão do Windows (510/126/62) sem o bit
+    # HOTKEYACTIVE (0x4), como REG_SZ
+    assert [(rv.path.rsplit("\\", 1)[-1], rv.value, rv.reg_type)
+            for rv in tweak.values] == [
+        ("StickyKeys", "506", "SZ"),
+        ("Keyboard Response", "122", "SZ"),
+        ("ToggleKeys", "58", "SZ"),
+    ]
+    # detecção pelo bit, não por igualdade exata
+    assert accessibility_hotkey_off("506") is True
+    assert accessibility_hotkey_off("510") is False   # padrão: atalho ligado
+    assert accessibility_hotkey_off(498) is True      # outros bits variando
+    assert accessibility_hotkey_off("511") is False   # função+atalho ligados
+    assert accessibility_hotkey_off(None) is False    # ausente = padrão ligado
+    assert accessibility_hotkey_off("lixo") is False
+
+
+def test_acessibilidade_plano_spi_broadcast():
+    from gabriel_boost import (SPI_SETFILTERKEYS, SPI_SETSTICKYKEYS,
+                               SPI_SETTOGGLEKEYS, accessibility_spi_plan)
+    sticky = r"Control Panel\Accessibility\StickyKeys"
+    kb = r"Control Panel\Accessibility\Keyboard Response"
+    toggle = r"Control Panel\Accessibility\ToggleKeys"
+    plan = accessibility_spi_plan(
+        {sticky: "506", kb: "122", toggle: "58"},
+        {"DelayBeforeAcceptance": "1000", "AutoRepeatDelay": "500",
+         "AutoRepeatRate": "250", "BounceTime": "0"})
+    assert plan == [
+        (SPI_SETSTICKYKEYS, (506,)),
+        (SPI_SETFILTERKEYS, (122, 1000, 500, 250, 0)),
+        (SPI_SETTOGGLEKEYS, (58,)),
+    ]
+    # reversão apagando os valores: volta ao padrão do Windows (atalho on)
+    plan_padrao = accessibility_spi_plan({}, {})
+    assert plan_padrao[0] == (SPI_SETSTICKYKEYS, (510,))
+    assert plan_padrao[1][1][0] == 126
+    assert plan_padrao[2] == (SPI_SETTOGGLEKEYS, (62,))

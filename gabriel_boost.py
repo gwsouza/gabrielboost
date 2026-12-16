@@ -291,8 +291,11 @@ STATIC_TWEAKS: tuple[Tweak, ...] = (
     ),
     Tweak(
         id="sticky_filter_keys_off",
-        title="Teclas de aderência/filtragem desligadas",
-        description="Sem pop-up de Sticky Keys ao apertar Shift 5x no meio da partida.",
+        title="Atalhos de acessibilidade desligados (Shift 5x)",
+        description="Desliga o atalho/pop-up das Teclas de Aderência ao apertar "
+                    "Shift 5x (e os atalhos de Filtragem/Alternância). Vale na "
+                    "hora, sem relogar; a função continua disponível nas "
+                    "Configurações do Windows.",
         evidence="alta (evita interrupção)",
         default=False,
         values=(
@@ -400,6 +403,133 @@ def reg_write(rv: RegValue, value: Any) -> None:
 
 def backup_key(rv: RegValue) -> str:
     return f"{rv.hive}\\{rv.path}\\{rv.name}"
+
+
+# ---------------------------------------------------------------------------
+# Acessibilidade (Sticky/Filter/Toggle Keys): só gravar "Flags" no registro
+# NÃO basta — o Windows mantém os atalhos carregados na sessão e só relê no
+# próximo logon. Para valer na hora é preciso SystemParametersInfo com
+# SPI_SETSTICKYKEYS/SPI_SETFILTERKEYS/SPI_SETTOGGLEKEYS + SPIF_SENDCHANGE
+# (broadcast WM_SETTINGCHANGE). Era esse o bug do "marquei e não funcionou".
+#
+# Bits (dwFlags): *_ON=0x1, *_AVAILABLE=0x2, *_HOTKEYACTIVE=0x4,
+# *_CONFIRMHOTKEY=0x8, *_HOTKEYSOUND=0x10 (+ SKF_INDICATOR=0x20,
+# SKF_AUDIBLEFEEDBACK=0x40, SKF_TRISTATE=0x80, SKF_TWOKEYSOFF=0x100;
+# FKF_INDICATOR=0x20, FKF_CLICKSOUND=0x40). Padrões do Windows com atalho
+# ligado: StickyKeys=510, Keyboard Response=126, ToggleKeys=62. Desligar o
+# atalho = limpar o bit 0x4: 506 / 122 / 58 (valores do tweak, REG_SZ).
+# ---------------------------------------------------------------------------
+
+ACCESSIBILITY_HOTKEY_ACTIVE = 0x4
+ACCESSIBILITY_DEFAULT_FLAGS = {
+    r"Control Panel\Accessibility\StickyKeys": 510,
+    r"Control Panel\Accessibility\Keyboard Response": 126,
+    r"Control Panel\Accessibility\ToggleKeys": 62,
+}
+SPI_SETFILTERKEYS = 0x0033
+SPI_SETTOGGLEKEYS = 0x0035
+SPI_SETSTICKYKEYS = 0x003B
+SPIF_UPDATEINIFILE = 0x1
+SPIF_SENDCHANGE = 0x2  # dispara WM_SETTINGCHANGE para todas as janelas
+
+
+def accessibility_hotkey_off(flags: Any) -> bool:
+    """True se o bit do atalho (HOTKEYACTIVE) está limpo nestas Flags."""
+    try:
+        return not (int(str(flags).strip()) & ACCESSIBILITY_HOTKEY_ACTIVE)
+    except (TypeError, ValueError):
+        return False
+
+
+def accessibility_spi_plan(flags_by_path: dict[str, Any],
+                           filter_timings: dict[str, Any] | None = None,
+                           ) -> list[tuple[int, tuple[int, ...]]]:
+    """Plano puro das chamadas SystemParametersInfo: [(ação SPI, campos)].
+
+    Campos = dwFlags (+ tempos do FilterKeys, preservados do registro).
+    Flags ausentes/inválidas caem no padrão do Windows (atalho ligado),
+    que é o estado real quando o valor é apagado na reversão.
+    """
+    def flags(path: str) -> int:
+        try:
+            return int(str(flags_by_path.get(path)).strip())
+        except (TypeError, ValueError):
+            return ACCESSIBILITY_DEFAULT_FLAGS[path]
+
+    timings = filter_timings or {}
+
+    def timing(name: str, default: int) -> int:
+        try:
+            return int(str(timings.get(name)).strip())
+        except (TypeError, ValueError):
+            return default
+
+    return [
+        (SPI_SETSTICKYKEYS,
+         (flags(r"Control Panel\Accessibility\StickyKeys"),)),
+        (SPI_SETFILTERKEYS,
+         (flags(r"Control Panel\Accessibility\Keyboard Response"),
+          timing("DelayBeforeAcceptance", 1000),
+          timing("AutoRepeatDelay", 1000),
+          timing("AutoRepeatRate", 500),
+          timing("BounceTime", 0))),
+        (SPI_SETTOGGLEKEYS,
+         (flags(r"Control Panel\Accessibility\ToggleKeys"),)),
+    ]
+
+
+def refresh_accessibility_settings() -> bool:
+    """Aplica na sessão atual as Flags de acessibilidade do registro.
+
+    Lê os valores recém-gravados e chama SystemParametersInfo com
+    SPIF_UPDATEINIFILE|SPIF_SENDCHANGE. Sem isso, o atalho do Shift 5x
+    continua ativo até relogar, mesmo com o registro correto.
+    """
+    if not IS_WINDOWS:
+        return False
+    flags_by_path = {
+        path: reg_read(RegValue("HKCU", path, "Flags", None, "SZ"))
+        for path in ACCESSIBILITY_DEFAULT_FLAGS
+    }
+    kb = r"Control Panel\Accessibility\Keyboard Response"
+    timings = {
+        name: reg_read(RegValue("HKCU", kb, name, None, "SZ"))
+        for name in ("DelayBeforeAcceptance", "AutoRepeatDelay",
+                     "AutoRepeatRate", "BounceTime")
+    }
+    try:
+        import ctypes
+
+        class _Keys(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint),
+                        ("dwFlags", ctypes.c_ulong)]
+
+        class _FilterKeys(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint),
+                        ("dwFlags", ctypes.c_ulong),
+                        ("iWaitMSec", ctypes.c_ulong),
+                        ("iDelayMSec", ctypes.c_ulong),
+                        ("iRepeatMSec", ctypes.c_ulong),
+                        ("iBounceMSec", ctypes.c_ulong)]
+
+        ok = True
+        for action, fields in accessibility_spi_plan(flags_by_path, timings):
+            if action == SPI_SETFILTERKEYS:
+                struct = _FilterKeys(0, *fields)
+            else:
+                struct = _Keys(0, *fields)
+            struct.cbSize = ctypes.sizeof(struct)
+            if not ctypes.windll.user32.SystemParametersInfoW(
+                    action, struct.cbSize, ctypes.byref(struct),
+                    SPIF_UPDATEINIFILE | SPIF_SENDCHANGE):
+                ok = False
+        log_event("ACESSIBILIDADE",
+                  f"SystemParametersInfo sticky/filter/toggle ok={ok} "
+                  f"flags={flags_by_path}")
+        return ok
+    except Exception as exc:  # nunca derrubar o toggle por causa do refresh
+        log_event("ACESSIBILIDADE_ERRO", repr(exc))
+        return False
 
 
 def backup_file() -> Path:
@@ -701,6 +831,10 @@ def apply_tweaks(selected_ids: set[str], dry_run: bool = False,
             if not dry_run:
                 reg_write(rv, rv.value)
 
+    if not dry_run and IS_WINDOWS and "sticky_filter_keys_off" in selected_ids:
+        # Registro sozinho não desliga o atalho na sessão: broadcast SPI.
+        refresh_accessibility_settings()
+
     if include_power_plan:
         current_guid = parse_active_power_scheme(run(["powercfg", "/getactivescheme"])) \
             if IS_WINDOWS else None
@@ -751,6 +885,11 @@ def restore_all(dry_run: bool = False) -> list[str]:
         log.append(f"[{'SIMULAÇÃO' if dry_run else 'REVERTER'}] {key} -> {original!r}")
         if not dry_run:
             reg_write(rv, original)
+    if not dry_run and IS_WINDOWS and any(
+            backup_key(v) in backup
+            for t in all_tweaks() if t.id == "sticky_filter_keys_off"
+            for v in t.values):
+        refresh_accessibility_settings()
     if not dry_run:
         for line in log:
             log_event("REVERTER", line)
@@ -2016,6 +2155,12 @@ def tweak_is_active(tweak: Tweak) -> bool:
     """True se TODOS os valores do tweak já estão no estado aplicado."""
     if not tweak.values:
         return False
+    if tweak.id == "sticky_filter_keys_off":
+        # Detecção pelo bit que importa (HOTKEYACTIVE limpo nas três
+        # Flags), não por igualdade exata: outros bits podem variar
+        # conforme as preferências do usuário nas Configurações.
+        return all(accessibility_hotkey_off(reg_read(rv))
+                   for rv in tweak.values)
     return all(_values_equal(reg_read(rv), rv.value) for rv in tweak.values)
 
 
@@ -3501,6 +3646,8 @@ def set_tweak(tweak_id: str, enabled: bool) -> list[str]:
                          f"-> {original!r} (valor original do backup)")
             if IS_WINDOWS:
                 reg_write(rv, original)  # None = apaga o valor (estado padrão)
+        if IS_WINDOWS and tweak_id == "sticky_filter_keys_off":
+            refresh_accessibility_settings()
         if not IS_WINDOWS:
             lines.append("Alterações de registro só acontecem no Windows.")
     if tweak.needs_reboot and IS_WINDOWS:
@@ -6141,6 +6288,14 @@ def _launch_gui_once(theme_name: str) -> str | None:
     # a cada abertura (antes de montar a tela, para os toggles já
     # refletirem o perfil). Falha parcial vira aviso, nunca trava.
     max_perf_result = apply_max_performance_profile()
+    # Cura o estado "registro certo, sessão errada": se o atalho de
+    # acessibilidade já está desligado no registro (ex.: marcado numa
+    # versão anterior, sem broadcast), sincroniza a sessão ao abrir.
+    if IS_WINDOWS:
+        _sticky = next((t for t in STATIC_TWEAKS
+                        if t.id == "sticky_filter_keys_off"), None)
+        if _sticky is not None and tweak_is_active(_sticky):
+            refresh_accessibility_settings()
 
     root = tk.Tk()
     root.title(f"{APP_NAME} {VERSION}")
