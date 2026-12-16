@@ -4221,6 +4221,92 @@ def hover_name_at(rects: dict[str, tuple[int, int, int, int]],
     return None
 
 
+# Rodinha do mouse: 3 linhas por "notch" (clique da rodinha), como o
+# padrão do Windows. No Windows o evento <MouseWheel> traz delta em
+# múltiplos de 120 (positivo = para cima); no Linux são os botões
+# <Button-4> (cima) e <Button-5> (baixo), sem delta.
+WHEEL_LINES_PER_NOTCH = 3
+
+
+def wheel_scroll_units(delta: int = 0, num: int | None = None,
+                       lines: int = WHEEL_LINES_PER_NOTCH) -> float:
+    """Unidades de rolagem (yview_scroll) de um evento da rodinha.
+
+    Positivo rola para baixo, negativo para cima. Pode ser fracionário
+    (trackpad manda deltas menores que 120) — quem chama acumula o
+    resto com wheel_accumulate para não perder rolagem fina."""
+    if num == 4:
+        return -float(lines)
+    if num == 5:
+        return float(lines)
+    if not delta:
+        return 0.0
+    return -float(delta) / 120.0 * float(lines)
+
+
+def wheel_accumulate(remainder: float, delta: int = 0,
+                     num: int | None = None,
+                     lines: int = WHEEL_LINES_PER_NOTCH
+                     ) -> tuple[int, float]:
+    """(unidades inteiras para rolar agora, resto fracionário).
+
+    Sem o resto, delta de trackpad (ex.: 40) viraria 0 ou 1 unidade
+    aos trancos; acumulando, três eventos de 40 = um notch = 3 linhas."""
+    total = float(remainder) + wheel_scroll_units(delta, num, lines)
+    units = int(total)  # trunca em direção a zero, resto mantém o sinal
+    return units, total - units
+
+
+def wheel_route(modal_open: bool, over_inner: bool, in_content: bool,
+                has_page: bool) -> str | None:
+    """Para onde a rodinha rola: "inner" (caixa com rolagem própria
+    sob o ponteiro — log/cmd/lista, inclusive dentro de diálogo),
+    "page" (página ativa, mouse em qualquer região do conteúdo) ou
+    None (diálogo modal aberto sem caixa interna sob o ponteiro: a
+    página atrás não rola; mouse fora do conteúdo também não)."""
+    if over_inner:
+        return "inner"
+    if modal_open:
+        return None
+    if in_content and has_page:
+        return "page"
+    return None
+
+
+def scrollbar_thumb_geometry(track_height: int, first: float,
+                             last: float, min_thumb: int = 36,
+                             pad: int = 2) -> tuple[int, int, bool]:
+    """(y1, y2, visível) do thumb da scrollbar customizada.
+
+    first/last são as frações do yscrollcommand do Tk. Conteúdo que
+    cabe inteiro (fração visível ~1) = thumb invisível (a barra some
+    em vez de mostrar um trilho inútil)."""
+    height = max(0, int(track_height))
+    first = max(0.0, min(1.0, float(first)))
+    last = max(first, min(1.0, float(last)))
+    usable = max(0, height - pad * 2)
+    if usable <= 0 or last - first >= 0.999:
+        return pad, max(pad, height - pad), False
+    thumb_h = max(min(min_thumb, usable),
+                  round(usable * (last - first)))
+    travel = usable - thumb_h
+    # first vai de 0 até (1 - fração visível); normaliza para o curso
+    span = max(1e-9, 1.0 - (last - first))
+    y1 = pad + round(travel * min(1.0, first / span))
+    return y1, y1 + thumb_h, True
+
+
+def scrollbar_fraction_for_thumb_top(track_height: int, thumb_height: int,
+                                     thumb_top: int,
+                                     pad: int = 2) -> float:
+    """Fração para yview_moveto dado o topo desejado do thumb
+    (arrastar o thumb): 0 no topo do trilho, 1 no fim do curso."""
+    travel = max(0, int(track_height) - pad * 2 - int(thumb_height))
+    if travel <= 0:
+        return 0.0
+    return max(0.0, min(1.0, (float(thumb_top) - pad) / travel))
+
+
 def generated_keys_history() -> list[dict]:
     try:
         data = json.loads(generated_keys_file().read_text(encoding="utf-8"))
@@ -4530,6 +4616,123 @@ class _GsButton:
         self._draw()
         if was_pressed and self.state == "normal" and self.command:
             self.command()
+
+
+class _GsScrollbar:
+    """Scrollbar vertical do design system: fina, trilho discreto,
+    thumb pill cinza que acende em vermelho neon no hover/arrastar,
+    sem setinhas. Some (não desenha nada) quando o conteúdo cabe.
+
+    API compatível com o uso do tk.Scrollbar: set(first, last) como
+    yscrollcommand, command=<widget>.yview, pack(). Arrastar o thumb
+    rola junto; clique no trilho salta uma página na direção."""
+
+    WIDTH = 12
+
+    def __init__(self, parent, pal: dict, command=None,
+                 bg: str | None = None):
+        import tkinter as tk
+
+        self.pal = pal
+        self.command = command
+        self._first, self._last = 0.0, 1.0
+        self._hover = False
+        self._drag_offset: int | None = None
+        self.canvas = tk.Canvas(parent, width=self.WIDTH,
+                                bg=bg or pal["BG"],
+                                highlightthickness=0)
+        self.canvas.bind("<Configure>", lambda _e: self._draw())
+        self.canvas.bind("<Enter>", self._on_enter)
+        self.canvas.bind("<Leave>", self._on_leave)
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<ButtonPress-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+
+    def pack(self, **kwargs) -> None:
+        self.canvas.pack(**kwargs)
+
+    def grid(self, **kwargs) -> None:
+        self.canvas.grid(**kwargs)
+
+    def set(self, first, last) -> None:
+        """yscrollcommand do widget rolável (frações como texto)."""
+        try:
+            self._first, self._last = float(first), float(last)
+        except (TypeError, ValueError):
+            return
+        self._draw()
+
+    def _thumb(self) -> tuple[int, int, bool]:
+        return scrollbar_thumb_geometry(self.canvas.winfo_height(),
+                                        self._first, self._last)
+
+    def _draw(self) -> None:
+        canvas, pal = self.canvas, self.pal
+        canvas.delete("all")
+        height = canvas.winfo_height()
+        y1, y2, visible = self._thumb()
+        if not visible or height < 24:
+            return  # conteúdo cabe: barra some, sem trilho inútil
+        # trilho discreto/transparente: só um fio central
+        _round_rect(canvas, 4, 2, 8, height - 2, 2,
+                    fill=_blend_hex(pal["BG"], pal["BORDER"], 0.55),
+                    outline="")
+        active = self._hover or self._drag_offset is not None
+        if active:  # brilho neon discreto atrás do thumb aceso
+            _round_rect(canvas, 0, y1 - 2, self.WIDTH, y2 + 2, 6,
+                        fill=_blend_hex(pal["ACCENT"], pal["BG"], 0.78),
+                        outline="")
+        thumb = pal["ACCENT"] if active else _blend_hex(
+            pal["FAINT"], pal["BORDER_STRONG"], 0.45)
+        _round_rect(canvas, 2, y1, self.WIDTH - 2, y2, 4,
+                    fill=thumb, outline="")
+
+    def _over_thumb(self, y: int) -> bool:
+        y1, y2, visible = self._thumb()
+        return visible and y1 <= y <= y2
+
+    def _on_enter(self, event) -> None:
+        self._hover = self._over_thumb(event.y)
+        self._draw()
+
+    def _on_motion(self, event) -> None:
+        if self._drag_offset is not None:
+            return
+        hover = self._over_thumb(event.y)
+        if hover != self._hover:
+            self._hover = hover
+            self._draw()
+
+    def _on_leave(self, _event=None) -> None:
+        if self._hover and self._drag_offset is None:
+            self._hover = False
+            self._draw()
+
+    def _on_press(self, event) -> None:
+        y1, y2, visible = self._thumb()
+        if not visible or not self.command:
+            return
+        if y1 <= event.y <= y2:  # pegou o thumb: arrastar
+            self._drag_offset = event.y - y1
+            self._hover = True
+            self._draw()
+        else:  # clique no trilho: salta uma página na direção
+            self.command("scroll", -1 if event.y < y1 else 1, "pages")
+
+    def _on_drag(self, event) -> None:
+        if self._drag_offset is None or not self.command:
+            return
+        y1, y2, _visible = self._thumb()
+        fraction = scrollbar_fraction_for_thumb_top(
+            self.canvas.winfo_height(), y2 - y1,
+            event.y - self._drag_offset)
+        self.command("moveto", fraction)
+
+    def _on_release(self, event) -> None:
+        self._drag_offset = None
+        self._hover = self._over_thumb(event.y)
+        self._draw()
 
 
 class _RoundedEntry:
@@ -5922,7 +6125,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
     """Uma janela do app. Retorna o tema para reabrir (troca de tema ou
     ativação concluída) ou None ao fechar de vez."""
     import tkinter as tk
-    from tkinter import messagebox, scrolledtext
+    from tkinter import messagebox
 
     pal = theme_palette(theme_name)
     BG, SIDEBAR, CARD, CARD_EDGE = pal["BG"], pal["SIDEBAR"], pal["CARD"], pal["CARD_EDGE"]
@@ -5970,7 +6173,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
                        on_theme_toggle=toggle_theme)
     root.protocol("WM_DELETE_WINDOW", request_close)
 
-    outputs: dict[str, scrolledtext.ScrolledText] = {}
+    outputs: dict[str, tk.Text] = {}
     page_status: dict[str, tk.Label] = {}
     pages: dict[str, tk.Frame] = {}
     nav_buttons: dict[str, tk.Canvas] = {}
@@ -6255,20 +6458,88 @@ def _launch_gui_once(theme_name: str) -> str | None:
     root.bind_all("<Motion>", _on_pointer_motion, add="+")
     sidebar.bind("<Leave>", lambda _e: set_nav_hover(None))
 
+    # ---- rodinha do mouse: roteador único da janela ----
+    # Antes cada página fazia canvas.bind_all("<MouseWheel>", ...)
+    # sem add="+", então cada página nova SUBSTITUÍA o bind da
+    # anterior e só a última página criada rolava com a rodinha —
+    # nas outras, só arrastando a barra (bug real do Gabriel).
+    # Agora um bind só, roteando: caixa interna sob o ponteiro rola
+    # ela; senão a página ativa, com o mouse em qualquer região do
+    # conteúdo; diálogo modal aberto não deixa a página atrás rolar.
+    page_canvases: dict[str, tk.Canvas] = {}
+    inner_scroll_targets: dict[Any, Any] = {}  # widget -> quem rola
+    wheel_state = {"remainder": 0.0}
+
+    def _is_descendant(widget, ancestor) -> bool:
+        while widget is not None:
+            if widget is ancestor:
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _on_mouse_wheel(event, forced_inner=None):
+        try:
+            containing = root.winfo_containing(event.x_root, event.y_root)
+        except Exception:
+            containing = None
+        inner = forced_inner
+        if inner is None:
+            widget = containing
+            while widget is not None:
+                if widget in inner_scroll_targets:
+                    inner = inner_scroll_targets[widget]
+                    break
+                widget = getattr(widget, "master", None)
+        try:
+            modal_open = root.grab_current() is not None
+        except Exception:
+            modal_open = False
+        route = wheel_route(
+            modal_open, inner is not None,
+            containing is not None and _is_descendant(containing, content),
+            nav_state["active"] in page_canvases)
+        if route is None:
+            return None
+        units, wheel_state["remainder"] = wheel_accumulate(
+            wheel_state["remainder"],
+            delta=getattr(event, "delta", 0) or 0,
+            num=getattr(event, "num", None))
+        if units:
+            target = inner if route == "inner" else \
+                page_canvases[nav_state["active"]]
+            target.yview_scroll(units, "units")
+        return "break"  # já rolou aqui; não deixar o bind de classe repetir
+
+    def register_inner_scrollable(widget, target=None) -> None:
+        """Caixa com rolagem própria (log/cmd/lista): a rodinha sobre
+        ela rola ela, não a página. O bind no próprio widget roda
+        antes do bind de classe do Text e o "break" evita rolagem
+        dupla."""
+        inner_scroll_targets[widget] = target if target is not None \
+            else widget
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            widget.bind(sequence,
+                        lambda e, w=widget: _on_mouse_wheel(
+                            e, forced_inner=inner_scroll_targets[w]),
+                        add="+")
+
+    for _sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        root.bind_all(_sequence, _on_mouse_wheel, add="+")
+
     def scrollable_page(name: str) -> tk.Frame:
         """Página com rolagem vertical (conteúdo mais alto que a janela)."""
         outer = make_page(name)
-        canvas = tk.Canvas(outer, bg=BG, highlightthickness=0)
-        scrollbar = tk.Scrollbar(
-            outer, orient="vertical", command=canvas.yview, width=10,
-            bg=pal["OFF"], troughcolor=BG,
-            activebackground=pal["BORDER_STRONG"], relief="flat",
-            highlightthickness=0, borderwidth=0)
+        # yscrollincrement: 1 "linha" da rodinha = 24px (o padrão do
+        # Canvas é 1/10 da janela, salto grande demais por notch)
+        canvas = tk.Canvas(outer, bg=BG, highlightthickness=0,
+                           yscrollincrement=24)
+        scrollbar = _GsScrollbar(outer, pal, command=canvas.yview, bg=BG)
         canvas.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
         inner = tk.Frame(canvas, bg=BG)
         pages[name] = inner  # quem usa pages[name] cai no conteúdo rolável
+        page_canvases[name] = canvas
         window = canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(
             scrollregion=canvas.bbox("all")))
@@ -6278,9 +6549,6 @@ def _launch_gui_once(theme_name: str) -> str | None:
             canvas.itemconfigure(window, width=width)
 
         canvas.bind("<Configure>", fit_width)
-        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(
-            int(-e.delta / 120), "units") if pages[name].winfo_ismapped()
-            else None)
         return inner
 
     def run_async(fn, done) -> None:
@@ -6309,11 +6577,17 @@ def _launch_gui_once(theme_name: str) -> str | None:
         box = tk.Frame(frame, bg=OUTPUT_BG, highlightthickness=1,
                        highlightbackground=pal["BORDER"])
         box.pack(fill="both", expand=True, padx=4, pady=6)
-        out = scrolledtext.ScrolledText(
+        out = tk.Text(
             box, height=height, bg=OUTPUT_BG, fg=OUTPUT_FG,
             font=("Consolas", 9), relief="flat", insertbackground=ACCENT,
             padx=12, pady=10, borderwidth=0)
-        out.pack(fill="both", expand=True)
+        scrollbar = _GsScrollbar(box, pal, command=out.yview,
+                                 bg=OUTPUT_BG)
+        out.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        out.pack(side="left", fill="both", expand=True)
+        register_inner_scrollable(out)
+        register_inner_scrollable(scrollbar.canvas, target=out)
         outputs[key] = out
 
     def btn(parent: tk.Frame, text: str, command,
@@ -8342,13 +8616,16 @@ def _launch_gui_once(theme_name: str) -> str | None:
                      font=("Segoe UI", 9), fg=MUTED, bg=BG,
                      wraplength=700, justify="left").pack(
                          anchor="w", padx=18, pady=(0, 8))
-            list_canvas = tk.Canvas(dialog, bg=BG, highlightthickness=0)
-            list_scroll = tk.Scrollbar(
-                dialog, orient="vertical", command=list_canvas.yview,
-                width=10, bg=pal["OFF"], troughcolor=BG,
-                activebackground=pal["BORDER_STRONG"], relief="flat",
-                highlightthickness=0, borderwidth=0)
+            list_canvas = tk.Canvas(dialog, bg=BG, highlightthickness=0,
+                                    yscrollincrement=24)
+            list_scroll = _GsScrollbar(dialog, pal,
+                                       command=list_canvas.yview, bg=BG)
             list_canvas.configure(yscrollcommand=list_scroll.set)
+            # lista dentro do diálogo modal: a rodinha sobre ela rola
+            # a lista (a página atrás continua sem rolar)
+            register_inner_scrollable(list_canvas)
+            register_inner_scrollable(list_scroll.canvas,
+                                      target=list_canvas)
             list_scroll.pack(side="right", fill="y", pady=8)
             list_canvas.pack(fill="both", expand=True, padx=(14, 4),
                              pady=4)
@@ -8554,7 +8831,15 @@ def _cli_output_dialog(text: str, title: str) -> str:
                   font=("Consolas", 10), padx=12, pady=10)
     box.insert("1.0", text)
     box.config(state="disabled")  # selecionável, não editável
-    box.pack(fill="both", expand=True)
+    box_scroll = _GsScrollbar(box_frame, pal, command=box.yview,
+                              bg=pal["OUTPUT_BG"])
+    box.configure(yscrollcommand=box_scroll.set)
+    box_scroll.pack(side="right", fill="y")
+    box.pack(side="left", fill="both", expand=True)
+    # rodinha sobre a caixa (Linux usa Button-4/5)
+    for sequence, units in (("<Button-4>", -3), ("<Button-5>", 3)):
+        box.bind(sequence,
+                 lambda _e, u=units: box.yview_scroll(u, "units"))
     status = tk.Label(root, text="", font=("Segoe UI", 9),
                       fg=pal["MUTED"], bg=pal["BG"])
     status.pack()

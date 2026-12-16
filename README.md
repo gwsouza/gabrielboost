@@ -588,3 +588,16 @@ nunca fechava. Correção:
   acende, apaga ao sair — inclusive passando rápido entre itens ou
   saindo da sidebar — e o item ativo continua destacado de forma
   distinta. Botões ganharam a mesma varredura anti-hover-preso.
+- **Rodinha do mouse em qualquer região do conteúdo**: cada página
+  fazia `bind_all("<MouseWheel>")` sem `add="+"`, então cada página
+  nova substituía o bind da anterior e só a última rolava com a
+  rodinha — nas outras, só arrastando a barra. Agora há um roteador
+  único: caixa interna sob o ponteiro (log/cmd/lista) rola ela,
+  senão a página ativa (3 linhas por notch, resto fracionário de
+  trackpad acumulado); diálogo modal aberto não deixa a página
+  atrás rolar.
+- **Scrollbar customizada** no design system, nas páginas e nas
+  caixas internas: fina, trilho discreto, thumb pill cinza que
+  acende em vermelho neon no hover/arrastar, sem setinhas; some
+  quando o conteúdo cabe na página. Arrastar o thumb e clique no
+  trilho (salta uma página) funcionam.

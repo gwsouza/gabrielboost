@@ -1604,3 +1604,77 @@ def test_hover_name_at_posicao_do_mouse():
     assert hover_name_at(rects, 300, 160) is None
     assert hover_name_at(rects, 50, 500) is None
     assert hover_name_at({}, 50, 120) is None
+
+
+def test_wheel_scroll_units_windows_e_linux():
+    from gabriel_boost import wheel_scroll_units
+    # Windows: delta múltiplo de 120, positivo = para cima, 3 linhas/notch
+    assert wheel_scroll_units(delta=120) == -3
+    assert wheel_scroll_units(delta=-120) == 3
+    assert wheel_scroll_units(delta=240) == -6
+    assert wheel_scroll_units(delta=0) == 0
+    # Linux: Button-4 sobe, Button-5 desce
+    assert wheel_scroll_units(num=4) == -3
+    assert wheel_scroll_units(num=5) == 3
+    # trackpad: delta menor que um notch vira fração, não zero seco
+    assert wheel_scroll_units(delta=40) == -1.0
+
+
+def test_wheel_accumulate_trackpad_sem_perder_rolagem():
+    from gabriel_boost import wheel_accumulate
+    remainder, total = 0.0, 0
+    for _ in range(3):  # 3 eventos de 40 = 1 notch = 3 linhas
+        units, remainder = wheel_accumulate(remainder, delta=-40)
+        total += units
+    assert total == 3
+    assert remainder == 0.0
+    # delta bem fino acumula até virar linha inteira
+    units, remainder = wheel_accumulate(0.0, delta=-20)
+    assert units == 0 and remainder == 0.5
+    units, remainder = wheel_accumulate(remainder, delta=-20)
+    assert units == 1 and remainder == 0.0
+    # inverter a direção consome o resto, sem salto
+    units, remainder = wheel_accumulate(0.5, delta=120)
+    assert units == -2 and remainder == -0.5
+    # Linux já vem em notch inteiro
+    assert wheel_accumulate(0.0, num=5) == (3, 0.0)
+    assert wheel_accumulate(0.0, num=4) == (-3, 0.0)
+
+
+def test_wheel_route_caixa_interna_pagina_e_modal():
+    from gabriel_boost import wheel_route
+    # caixa interna (log/cmd/lista) sob o ponteiro sempre ganha
+    assert wheel_route(False, True, True, True) == "inner"
+    # inclusive dentro de diálogo modal (lista de keys)
+    assert wheel_route(True, True, False, True) == "inner"
+    # mouse em qualquer região do conteúdo rola a página ativa
+    assert wheel_route(False, False, True, True) == "page"
+    # modal aberto: a página atrás NÃO rola
+    assert wheel_route(True, False, True, True) is None
+    # fora do conteúdo (sidebar/cabeçalho) não rola a página
+    assert wheel_route(False, False, False, True) is None
+    # página sem rolagem própria (Administrador) não rola
+    assert wheel_route(False, False, True, False) is None
+
+
+def test_scrollbar_thumb_geometry_e_arrastar():
+    from gabriel_boost import (scrollbar_fraction_for_thumb_top,
+                               scrollbar_thumb_geometry)
+    # conteúdo cabe inteiro: barra some
+    assert scrollbar_thumb_geometry(600, 0.0, 1.0)[2] is False
+    assert scrollbar_thumb_geometry(600, 0.0, 0.9995)[2] is False
+    # metade visível: thumb ~metade do trilho, no topo / no fim
+    y1, y2, visible = scrollbar_thumb_geometry(600, 0.0, 0.5)
+    assert visible and y1 == 2 and 290 < y2 - y1 < 310
+    y1b, y2b, _ = scrollbar_thumb_geometry(600, 0.5, 1.0)
+    assert y2b == 598 and y1b > y1
+    # conteúdo enorme: thumb respeita o tamanho mínimo
+    y1c, y2c, visible = scrollbar_thumb_geometry(600, 0.0, 0.01)
+    assert visible and y2c - y1c == 36
+    # arrastar: topo do trilho = 0, fim do curso = 1, meio ~0.5
+    assert scrollbar_fraction_for_thumb_top(600, 298, 2) == 0.0
+    assert scrollbar_fraction_for_thumb_top(600, 298, 300) == 1.0
+    assert 0.49 < scrollbar_fraction_for_thumb_top(600, 298, 151) < 0.51
+    # fora dos limites trava nas pontas
+    assert scrollbar_fraction_for_thumb_top(600, 298, -50) == 0.0
+    assert scrollbar_fraction_for_thumb_top(600, 298, 9999) == 1.0
