@@ -3294,6 +3294,45 @@ def cleanup_scan(roots: dict[str, Path] | None = None,
     return result
 
 
+def cleanup_category_enabled(category: dict, admin: bool) -> bool:
+    """Categoria clicável na página Limpeza: tem arquivos e, se exige
+    administrador, o app está elevado."""
+    return bool(category.get("arquivos")) and \
+        (admin or not category.get("admin"))
+
+
+def cleanup_initial_selection(scan: list[dict], admin: bool) -> set[str]:
+    """Seleção inicial pós-SCAN: tudo que pode ser limpo já marcado."""
+    return {c["id"] for c in scan if cleanup_category_enabled(c, admin)}
+
+
+def cleanup_toggle_selection(selected: set[str], category: dict,
+                             admin: bool) -> set[str]:
+    """Alterna uma categoria na seleção (sem mutar o conjunto original).
+
+    Categoria desabilitada (sem arquivos ou admin sem elevação) nunca
+    entra na seleção — clicar nela não muda nada.
+    """
+    result = set(selected)
+    if not cleanup_category_enabled(category, admin):
+        result.discard(category["id"])
+        return result
+    if category["id"] in result:
+        result.discard(category["id"])
+    else:
+        result.add(category["id"])
+    return result
+
+
+def cleanup_selection_totals(scan: list[dict],
+                             selected: set[str]) -> dict:
+    """Total do que está marcado: categorias, arquivos e MB."""
+    chosen = [c for c in scan if c["id"] in selected]
+    return {"categorias": len(chosen),
+            "arquivos": sum(c["arquivos"] for c in chosen),
+            "mb": round(sum(c["mb"] for c in chosen), 1)}
+
+
 def cleanup_run(category_ids: set[str],
                 roots: dict[str, Path] | None = None,
                 now: float | None = None,
@@ -7320,13 +7359,16 @@ def _launch_gui_once(theme_name: str) -> str | None:
              justify="left").pack(anchor="w", padx=6, pady=(0, 4))
     clean_state: dict[str, Any] = {"mode": "idle", "scan": [],
                                    "selected": set(), "angle": 0,
-                                   "progress": 0.0, "label": ""}
+                                   "progress": 0.0, "label": "",
+                                   "admin": False, "draw_rows": {}}
     circle = tk.Canvas(frame, width=224, height=224, bg=BG,
                        highlightthickness=0, cursor="hand2")
     circle.pack(anchor="center", pady=8)
     clean_summary = tk.Label(frame, text="Clique em SCAN para analisar.",
                              font=("Segoe UI", 11, "bold"), fg=FG, bg=BG)
     clean_summary.pack(anchor="center", pady=(0, 6))
+    clean_toolbar = tk.Frame(frame, bg=BG)
+    clean_toolbar.pack(anchor="center", pady=(0, 4))
     clean_box = tk.Frame(frame, bg=BG)
     clean_box.pack(fill="x", padx=2)
 
@@ -7334,6 +7376,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
         circle.delete("all")
         cx = cy = 112
         mode = clean_state["mode"]
+        nothing_selected = mode == "results" and \
+            not clean_state["selected"]
         # anel externo + arco de progresso/varredura
         circle.create_oval(cx - 104, cy - 104, cx + 104, cy + 104,
                            outline=pal["BORDER_STRONG"], width=2)
@@ -7347,19 +7391,26 @@ def _launch_gui_once(theme_name: str) -> str | None:
         elif mode in ("results", "done"):
             circle.create_arc(cx - 104, cy - 104, cx + 104, cy + 104,
                               start=90, extent=-359, style="arc",
-                              outline=OK if mode == "done" else ACCENT,
+                              outline=OK if mode == "done" else
+                              (pal["BORDER_STRONG"] if nothing_selected
+                               else ACCENT),
                               width=6)
         circle.create_oval(cx - 88, cy - 88, cx + 88, cy + 88,
-                           fill=_blend_hex(CARD, ACCENT, 0.16),
-                           outline=_blend_hex(pal["BORDER"], ACCENT, 0.5),
+                           fill=CARD if nothing_selected else
+                           _blend_hex(CARD, ACCENT, 0.16),
+                           outline=pal["BORDER"] if nothing_selected else
+                           _blend_hex(pal["BORDER"], ACCENT, 0.5),
                            width=1)
         labels = {"idle": ("SCAN", "analisar o PC"),
                   "scanning": ("…", "analisando"),
-                  "results": ("LIMPAR", "só o marcado"),
+                  "results": ("LIMPAR", "nada marcado"
+                              if nothing_selected else "só o marcado"),
                   "cleaning": ("…", clean_state["label"] or "limpando"),
                   "done": ("SCAN", "analisar de novo")}
         main, sub = labels[mode]
-        circle.create_text(cx, cy - 12, text=main, fill=FG,
+        circle.config(cursor="arrow" if nothing_selected else "hand2")
+        circle.create_text(cx, cy - 12, text=main,
+                           fill=MUTED if nothing_selected else FG,
                            font=("Segoe UI", 26, "bold"))
         circle.create_text(cx, cy + 22, text=sub, fill=MUTED,
                            font=("Segoe UI", 9))
@@ -7370,33 +7421,64 @@ def _launch_gui_once(theme_name: str) -> str | None:
             draw_circle()
             root.after(50, animate_circle)
 
+    def update_clean_summary() -> None:
+        scan = clean_state["scan"]
+        totals = cleanup_selection_totals(scan, clean_state["selected"])
+        total_mb = sum(c["mb"] for c in scan)
+        total_files = sum(c["arquivos"] for c in scan)
+        clean_summary.config(
+            text=f"Selecionado: {totals['mb']:.1f} MB em "
+                 f"{totals['arquivos']} arquivo(s) "
+                 f"({totals['categorias']} categoria(s)) · "
+                 f"total analisado: {total_mb:.1f} MB em "
+                 f"{total_files} arquivo(s)")
+        draw_circle()
+
+    def set_clean_selection(selected: set) -> None:
+        clean_state["selected"] = set(selected)
+        for redraw in clean_state["draw_rows"].values():
+            redraw()
+        update_clean_summary()
+
     def render_clean_results(scan) -> None:
         clean_state["mode"] = "results"
         clean_state["scan"] = scan
         admin = is_admin()
-        clean_state["selected"] = {
-            c["id"] for c in scan
-            if c["arquivos"] and (admin or not c.get("admin"))}
-        total_mb = sum(c["mb"] for c in scan)
-        total_files = sum(c["arquivos"] for c in scan)
-        clean_summary.config(
-            text=f"{total_mb:.1f} MB em {total_files} arquivo(s) — "
-                 "marque o que limpar e clique em LIMPAR.")
+        clean_state["admin"] = admin
+        clean_state["selected"] = cleanup_initial_selection(scan, admin)
+        clean_state["draw_rows"] = {}
+        for child in clean_toolbar.winfo_children():
+            child.destroy()
+        btn(clean_toolbar, "Marcar tudo", lambda: set_clean_selection(
+            cleanup_initial_selection(clean_state["scan"],
+                                      clean_state["admin"])),
+            ghost=True)
+        btn(clean_toolbar, "Desmarcar tudo",
+            lambda: set_clean_selection(set()), ghost=True)
         for child in clean_box.winfo_children():
             child.destroy()
         for category in scan:
+            enabled = cleanup_category_enabled(category, admin)
             row = tk.Canvas(clean_box, height=58, bg=BG,
-                            highlightthickness=0, cursor="hand2")
+                            highlightthickness=0,
+                            cursor="hand2" if enabled else "arrow")
             row.pack(fill="x", padx=4, pady=3)
 
-            def draw_row(_event=None, r=row, c=category) -> None:
+            # Cada linha registra o PRÓPRIO redraw em draw_rows[id].
+            # (Na v0.5.3 o clique chamava draw_row() pelo nome, que no
+            # fim do loop apontava para a ÚLTIMA linha: a seleção
+            # mudava, mas só a última categoria redesenhava e as
+            # outras pareciam travadas marcadas.)
+            def draw_row(_event=None, r=row, c=category,
+                         en=enabled) -> None:
                 r.delete("all")
                 w = r.winfo_width()
                 if w < 160:
                     return
                 selected = c["id"] in clean_state["selected"]
                 _round_rect(r, 1, 1, w - 1, 57, RADIUS["md"], fill=CARD,
-                            outline=pal["BORDER"], width=1)
+                            outline=ACCENT if selected
+                            else pal["BORDER"], width=1)
                 _round_rect(r, 14, 18, 36, 40, 6,
                             fill=ACCENT if selected else pal["CHIP_BG"],
                             outline="" if selected
@@ -7406,37 +7488,54 @@ def _launch_gui_once(theme_name: str) -> str | None:
                                   width=3, capstyle="round",
                                   joinstyle="round")
                 r.create_text(48, 16, anchor="w", text=c["titulo"],
-                              fill=FG, font=("Segoe UI", 10, "bold"))
+                              fill=FG if en else MUTED,
+                              font=("Segoe UI", 10, "bold"))
+                description = c["descricao"]
+                if c.get("admin") and not clean_state["admin"]:
+                    description = ("Requer administrador — rode o "
+                                   "GS Boost como administrador para "
+                                   "incluir esta categoria.")
+                elif not c["arquivos"]:
+                    description = "Nada encontrado nesta categoria."
                 r.create_text(48, 36, anchor="w",
-                              text=truncate_text(c["descricao"],
+                              text=truncate_text(description,
                                                  max(24, (w - 260) // 6)),
                               fill=MUTED, font=("Segoe UI", 8))
-                chip_x = w - 16
                 size_text = (f"{c['arquivos']} arquivo(s) · "
                              f"{c['mb']:.1f} MB")
-                r.create_text(chip_x, 20, anchor="e", text=size_text,
+                r.create_text(w - 16, 20, anchor="e", text=size_text,
                               fill=FG if c["arquivos"] else MUTED,
                               font=("Segoe UI", 10, "bold"))
                 if c.get("admin"):
                     _chip(r, w - 76, 34, "admin", pal, tone="warn")
 
-            def toggle_row(_event=None, c=category, r=row) -> None:
-                if c["id"] in clean_state["selected"]:
-                    clean_state["selected"].discard(c["id"])
-                else:
-                    clean_state["selected"].add(c["id"])
-                draw_row()
+            def toggle_row(_event=None, c=category) -> None:
+                if not cleanup_category_enabled(
+                        c, clean_state["admin"]):
+                    if c.get("admin") and c["arquivos"]:
+                        page_message(
+                            "limpeza", "Categoria admin: rode o "
+                                       "GS Boost como administrador "
+                                       "para poder marcá-la.")
+                    return
+                clean_state["selected"] = cleanup_toggle_selection(
+                    clean_state["selected"], c, clean_state["admin"])
+                clean_state["draw_rows"][c["id"]]()
+                update_clean_summary()
 
+            clean_state["draw_rows"][category["id"]] = draw_row
             row.bind("<Configure>", draw_row)
             row.bind("<Button-1>", toggle_row)
         if not admin and any(c.get("admin") and c["arquivos"]
                              for c in scan):
             rounded_box(clean_box, "Categorias com chip admin ficam "
-                                   "desmarcadas: rode o GS Boost como "
-                                   "administrador para incluí-las.")
-        draw_circle()
+                                   "desmarcadas e desabilitadas: rode "
+                                   "o GS Boost como administrador para "
+                                   "incluí-las.")
+        update_clean_summary()
         page_message("limpeza", "Análise concluída — nada foi apagado "
-                                "ainda.")
+                                "ainda. Clique numa categoria para "
+                                "marcar ou desmarcar.")
 
     def do_scan() -> None:
         clean_state["mode"] = "scanning"
@@ -7452,8 +7551,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
         if not selected:
             page_message("limpeza", "Nada marcado para limpar.")
             return
-        total_mb = sum(c["mb"] for c in clean_state["scan"]
-                       if c["id"] in selected)
+        total_mb = cleanup_selection_totals(
+            clean_state["scan"], selected)["mb"]
         if not messagebox.askyesno(
                 APP_NAME, f"Limpar as categorias marcadas "
                           f"({total_mb:.1f} MB analisados)?\n\n"

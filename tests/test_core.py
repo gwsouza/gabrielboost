@@ -1313,6 +1313,40 @@ def test_limpeza_scan_filtros_e_limpar(tmp_path):
     assert not old.exists() and recent.exists() and not empty.exists()
 
 
+def test_limpeza_selecao_checkbox():
+    from gabriel_boost import (cleanup_category_enabled,
+                               cleanup_initial_selection,
+                               cleanup_selection_totals,
+                               cleanup_toggle_selection)
+    scan = [
+        {"id": "temp", "arquivos": 10, "mb": 100.0},
+        {"id": "prefetch", "arquivos": 5, "mb": 20.0, "admin": True},
+        {"id": "vazia", "arquivos": 0, "mb": 0.0},
+        {"id": "lixeira", "arquivos": 3, "mb": 7.5},
+    ]
+    # sem elevação: admin e vazia fora da seleção inicial e desabilitadas
+    selected = cleanup_initial_selection(scan, admin=False)
+    assert selected == {"temp", "lixeira"}
+    assert not cleanup_category_enabled(scan[1], admin=False)
+    assert cleanup_category_enabled(scan[1], admin=True)
+    assert not cleanup_category_enabled(scan[2], admin=True)
+    # desmarcar e remarcar pelo clique (sem mutar o conjunto anterior)
+    off = cleanup_toggle_selection(selected, scan[0], admin=False)
+    assert off == {"lixeira"} and selected == {"temp", "lixeira"}
+    assert cleanup_toggle_selection(off, scan[0], admin=False) == selected
+    # categoria admin sem elevação nunca entra, mesmo clicando
+    assert cleanup_toggle_selection(off, scan[1], admin=False) == off
+    assert cleanup_toggle_selection(off, scan[2], admin=True) == off
+    # com elevação, admin entra na seleção inicial
+    assert cleanup_initial_selection(scan, admin=True) == {
+        "temp", "prefetch", "lixeira"}
+    # total acompanha só o marcado; nada marcado = LIMPAR sem alvo
+    assert cleanup_selection_totals(scan, selected) == {
+        "categorias": 2, "arquivos": 13, "mb": 107.5}
+    assert cleanup_selection_totals(scan, set()) == {
+        "categorias": 0, "arquivos": 0, "mb": 0.0}
+
+
 def test_lol_config_com_backup(tmp_path):
     from gabriel_boost import (detect_lol_install, lol_setting_state,
                                set_lol_setting)
