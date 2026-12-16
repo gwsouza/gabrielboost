@@ -80,10 +80,6 @@ def test_validate_manifest_exige_sha256():
                            "sha256": "a" * 64})
 
 
-def test_version_0_5_3():
-    from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.3"
-    assert is_newer(VERSION, "0.5.2")
 
 
 SECRET_TESTE = "segredo-de-teste"
@@ -809,7 +805,7 @@ def test_extract_copyable_key_e_segredo():
     assert gb.extract_copyable(f"{key}\n(segredo lido de: arquivo)") == key
     segredo = "a" * 64
     assert gb.extract_copyable(f"Segredo criado:\n{segredo}\nGuarde") == segredo
-    assert gb.extract_copyable("GS Boost 0.5.3") == "GS Boost 0.5.3"
+    assert gb.extract_copyable("GS Boost 0.5.4") == "GS Boost 0.5.4"
 
 
 def test_main_gerar_key_admin_emite_saida(monkeypatch, tmp_path):
@@ -1339,3 +1335,238 @@ def test_lol_config_com_backup(tmp_path):
         encoding="utf-8")
     assert (config / "game.cfg.bak").exists()
     assert lol_setting_state(tmp_path, "lol_vsync_off") is True
+
+
+# ---------------------------------------------------------------------------
+# v0.5.4 — atualizador robusto + banner de update na tela inicial
+# Bug real (0.5.1 -> 0.5.3): o .bat antigo esperava 2s, copiava por
+# cima do exe em uso (falha silenciosa) e relançava o exe antigo:
+# duas instâncias abertas, ambas na versão velha.
+# ---------------------------------------------------------------------------
+
+def test_version_0_5_4():
+    from gabriel_boost import VERSION, is_newer
+    assert VERSION == "0.5.4"
+    assert is_newer(VERSION, "0.5.3")
+
+
+def test_update_decision_banner_e_dispensar():
+    from gabriel_boost import update_decision
+    manifest = {"version": "0.5.4"}
+    decision = update_decision(manifest, current="0.5.3")
+    assert decision["atualizacao_disponivel"] is True
+    assert decision["mostrar_banner"] is True
+    # "Depois" dispensa só aquela versão
+    dismissed = update_decision(manifest, current="0.5.3",
+                                dismissed_version="0.5.4")
+    assert dismissed["dispensada"] is True
+    assert dismissed["mostrar_banner"] is False
+    # versão seguinte volta a avisar
+    nxt = update_decision({"version": "0.5.5"}, current="0.5.3",
+                          dismissed_version="0.5.4")
+    assert nxt["mostrar_banner"] is True
+    # já atualizado / manifesto vazio: sem banner
+    assert update_decision(manifest, current="0.5.4")["mostrar_banner"] is False
+    assert update_decision({}, current="0.5.3")["mostrar_banner"] is False
+
+
+def test_dismiss_update_version_persiste(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setattr(gb, "preferences_file",
+                        lambda: tmp_path / "preferencias.json")
+    monkeypatch.setattr(gb, "log_event", lambda *a, **k: None)
+    assert gb.dismissed_update_version() == ""
+    gb.dismiss_update_version("0.5.4")
+    assert gb.dismissed_update_version() == "0.5.4"
+
+
+def test_helper_script_espera_pid_e_cita_caminhos_com_espacos(tmp_path):
+    from gabriel_boost import build_update_helper_script
+    current = tmp_path / "Pasta Com Espaços" / "GSBoost.exe"
+    new = tmp_path / "Pasta Com Espaços" / "GSBoost.exe.new"
+    script = build_update_helper_script(
+        current, new, pid=4242, log_path=tmp_path / "admin.log",
+        failure_flag=tmp_path / "update-falhou.txt", version="0.5.4")
+    # caminhos entre aspas simples do PowerShell, espaços seguros
+    assert f"'{current}'" in script
+    assert f"'{new}'" in script
+    assert f"'{current}.bak'" in script
+    # espera o PID encerrar (não um timeout cego de 2s)
+    assert "Get-Process -Id $TargetPid" in script
+    assert "$TargetPid = 4242" in script
+    assert "AddSeconds(120)" in script
+    # troca com retry, rollback e relançamento, tudo com log
+    assert "Move-WithRetry $Current $Bak" in script
+    assert "Move-WithRetry $New $Current" in script
+    assert "Move-WithRetry $Bak $Current" in script  # restaura
+    assert "Start-Process -FilePath $Current" in script
+    assert "UPDATE_HELPER" in script
+    # se o antigo não fechar, cancela sem abrir segunda instância
+    assert "troca cancelada sem abrir segunda instancia" in script
+    # aspas simples no caminho são escapadas dobrando
+    tricky = build_update_helper_script(
+        tmp_path / "d'Artagnan" / "GSBoost.exe", new, 1,
+        tmp_path / "l.log", tmp_path / "f.txt")
+    assert "d''Artagnan" in tricky
+
+
+def test_perform_update_swap_simulado_em_tmp(tmp_path):
+    from gabriel_boost import perform_update_swap
+    current = tmp_path / "GSBoost.exe"
+    new = tmp_path / "GSBoost.exe.new"
+    current.write_bytes(b"versao-antiga")
+    new.write_bytes(b"versao-nova")
+    logs = []
+    assert perform_update_swap(current, new, log=logs.append) is True
+    assert current.read_bytes() == b"versao-nova"
+    assert (tmp_path / "GSBoost.exe.bak").read_bytes() == b"versao-antiga"
+    assert not new.exists()
+    assert logs  # cada passo registrado
+
+
+def test_perform_update_swap_restaura_bak_em_falha(tmp_path):
+    from gabriel_boost import perform_update_swap
+    current = tmp_path / "GSBoost.exe"
+    missing_new = tmp_path / "GSBoost.exe.new"  # não existe: troca falha
+    current.write_bytes(b"versao-antiga")
+    assert perform_update_swap(current, missing_new) is False
+    # versão anterior restaurada no lugar, nada perdido
+    assert current.read_bytes() == b"versao-antiga"
+
+
+def test_prepare_update_baixa_ao_lado_do_exe_e_confere_sha(
+        tmp_path, monkeypatch):
+    import hashlib
+    import gabriel_boost as gb
+
+    payload = b"exe-novo-de-teste"
+    manifest = {"version": "0.5.5", "url": "https://x/GSBoost.exe",
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "notes": ""}
+    monkeypatch.setattr(gb, "fetch_manifest", lambda url=None: manifest)
+    monkeypatch.setattr(gb, "log_event", lambda *a, **k: None)
+    monkeypatch.setattr(gb, "IS_WINDOWS", True)
+
+    class FakeResponse:
+        headers = {"Content-Length": str(len(payload))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, _size):
+            chunk, self._rest = getattr(self, "_rest", payload), b""
+            return chunk
+
+    monkeypatch.setattr(gb.urllib.request, "urlopen",
+                        lambda req, timeout=0: FakeResponse())
+    exe = tmp_path / "Pasta Com Espaços" / "GSBoost.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"antigo")
+    progress = []
+    result = gb.prepare_update(
+        progress_cb=lambda done, total: progress.append((done, total)),
+        current_exe=exe, frozen=True)
+    assert result["status"] == "ready"
+    # baixou como GSBoost.exe.new ao lado do executável atual
+    assert result["new_path"] == str(exe) + ".new"
+    assert (tmp_path / "Pasta Com Espaços"
+            / "GSBoost.exe.new").read_bytes() == payload
+    assert progress and progress[-1] == (len(payload), len(payload))
+    # exe atual intacto até o helper trocar
+    assert exe.read_bytes() == b"antigo"
+
+
+def test_prepare_update_recusa_sha_divergente(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    manifest = {"version": "0.5.5", "url": "https://x/GSBoost.exe",
+                "sha256": "a" * 64, "notes": ""}
+    monkeypatch.setattr(gb, "fetch_manifest", lambda url=None: manifest)
+    monkeypatch.setattr(gb, "log_event", lambda *a, **k: None)
+    monkeypatch.setattr(gb, "IS_WINDOWS", True)
+
+    class FakeResponse:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, _size):
+            chunk, self._rest = getattr(self, "_rest", b"outra-coisa"), b""
+            return chunk
+
+    monkeypatch.setattr(gb.urllib.request, "urlopen",
+                        lambda req, timeout=0: FakeResponse())
+    exe = tmp_path / "GSBoost.exe"
+    exe.write_bytes(b"antigo")
+    result = gb.prepare_update(current_exe=exe, frozen=True)
+    assert result["status"] == "refused"
+    assert not (tmp_path / "GSBoost.exe.new").exists()
+    assert exe.read_bytes() == b"antigo"
+
+
+def test_start_update_dispara_helper_e_status_applying(tmp_path,
+                                                      monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setattr(gb, "prepare_update", lambda **kw: {
+        "status": "ready", "version": "0.5.4",
+        "new_path": str(tmp_path / "GSBoost.exe.new"),
+        "current_exe": str(tmp_path / "GSBoost.exe"),
+        "message": "pronto"})
+    launched = {}
+    monkeypatch.setattr(
+        gb, "launch_update_helper",
+        lambda cur, new, version: launched.update(
+            cur=str(cur), new=str(new), version=version))
+    result = gb.start_update()
+    assert result["status"] == "applying"
+    assert launched["version"] == "0.5.4"
+    assert launched["new"].endswith("GSBoost.exe.new")
+
+
+def test_update_failure_flag_consumida_uma_vez(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setattr(gb, "app_data_dir", lambda: tmp_path)
+    assert gb.consume_update_failure() == ""
+    gb.update_failure_flag().write_text("falhou assim", encoding="utf-8")
+    assert gb.consume_update_failure() == "falhou assim"
+    assert gb.consume_update_failure() == ""  # não repete o aviso
+
+
+def test_single_instance_fora_do_windows_libera():
+    import gabriel_boost as gb
+    if not gb.IS_WINDOWS:
+        assert gb.acquire_single_instance() is True
+        assert gb.focus_existing_window() is False
+
+
+def test_nav_item_state_um_ativo_um_hover():
+    from gabriel_boost import nav_item_state
+    # só a página selecionada ativa, só o item sob o mouse em hover
+    assert nav_item_state("Rede", "Visão geral", "Rede") == (False, True)
+    assert nav_item_state("Visão geral", "Visão geral", "Rede") == (True, False)
+    assert nav_item_state("BIOS", "Visão geral", "Rede") == (False, False)
+    # mouse fora da sidebar: nenhum hover, ativo continua distinto
+    assert nav_item_state("Visão geral", "Visão geral", None) == (True, False)
+    assert nav_item_state("Rede", "Visão geral", None) == (False, False)
+    # hover sobre o próprio ativo: ativo continua ativo
+    assert nav_item_state("Rede", "Rede", "Rede") == (True, True)
+
+
+def test_hover_name_at_posicao_do_mouse():
+    from gabriel_boost import hover_name_at
+    rects = {"Visão geral": (10, 100, 186, 142),
+             "Benchmark": (10, 146, 186, 188),
+             "Windows": (10, 192, 186, 234)}
+    assert hover_name_at(rects, 50, 120) == "Visão geral"
+    assert hover_name_at(rects, 50, 160) == "Benchmark"
+    # passando rápido: entre itens (vão) e fora da sidebar = sem hover
+    assert hover_name_at(rects, 50, 144) is None
+    assert hover_name_at(rects, 300, 160) is None
+    assert hover_name_at(rects, 50, 500) is None
+    assert hover_name_at({}, 50, 120) is None

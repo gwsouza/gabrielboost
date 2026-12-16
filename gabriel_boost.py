@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.3 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.4 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -1626,50 +1626,376 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download_update(url: str | None = None) -> str:
-    """Baixa a nova versão, confere o SHA256 e agenda a troca do .exe.
+def update_decision(manifest: dict, current: str = VERSION,
+                    dismissed_version: str = "") -> dict:
+    """Decisão pura do aviso de update (banner na tela inicial).
 
-    Em modo script (.py) apenas baixa e informa o caminho — não substitui nada.
+    Mostra o banner só se há versão mais nova E o usuário não dispensou
+    exatamente essa versão ("Depois" vale para aquela versão; a próxima
+    volta a avisar)."""
+    version = str((manifest or {}).get("version", "")).strip()
+    available = bool(version) and is_newer(version, current)
+    dismissed = bool(version) and version == str(dismissed_version or "").strip()
+    return {"versao_disponivel": version,
+            "atualizacao_disponivel": available,
+            "dispensada": dismissed,
+            "mostrar_banner": available and not dismissed}
+
+
+def dismissed_update_version() -> str:
+    return str(_load_preferences().get("update_dispensado_versao") or "")
+
+
+def dismiss_update_version(version: str) -> None:
+    """'Depois' no banner: não avisa de novo para esta versão."""
+    data = _load_preferences()
+    data["update_dispensado_versao"] = str(version)
+    _save_preferences(data)
+    log_event("UPDATE_DISPENSADO", f"v{version}")
+
+
+def update_failure_flag() -> Path:
+    return app_data_dir() / "update-falhou.txt"
+
+
+def consume_update_failure() -> str:
+    """Mensagem de falha da troca anterior (helper), uma única vez."""
+    flag = update_failure_flag()
+    try:
+        message = flag.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    try:
+        flag.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return message
+
+
+def _ps_quote(value: Any) -> str:
+    """Aspas simples do PowerShell (caminho com espaços/aspas seguro)."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def build_update_helper_script(current_exe: Path, new_exe: Path, pid: int,
+                               log_path: Path, failure_flag: Path,
+                               version: str = "") -> str:
+    """Script PowerShell destacado que faz a troca do executável.
+
+    Correção do bug da v0.5.1→0.5.3: o .bat antigo esperava só 2s,
+    copiava por cima do .exe ainda em uso (falha silenciosa com >nul,
+    sem checar erro) e relançava o executável antigo — resultado: duas
+    instâncias abertas, ambas na versão velha, e o app nunca fechava.
+
+    Este helper: espera o PID atual encerrar de verdade (timeout
+    generoso), move o atual para .bak, move o .new para o lugar (com
+    retries), relança o novo e se encerra. Se qualquer passo falhar,
+    restaura o .bak, relança a versão anterior e deixa um aviso para
+    a próxima abertura. Cada passo vai para o log.
+    """
+    process_name = Path(current_exe).stem
+    lines = [
+        "# GS Boost — helper de atualização (gerado automaticamente)",
+        "$ErrorActionPreference = 'Continue'",
+        f"$Current = {_ps_quote(current_exe)}",
+        f"$New = {_ps_quote(new_exe)}",
+        f"$Bak = {_ps_quote(str(current_exe) + '.bak')}",
+        f"$Log = {_ps_quote(log_path)}",
+        f"$Flag = {_ps_quote(failure_flag)}",
+        f"$TargetPid = {int(pid)}",
+        f"$ProcessName = {_ps_quote(process_name)}",
+        f"$Version = {_ps_quote(version)}",
+        "function Write-UpdateLog($msg) {",
+        "  $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'",
+        "  try { Add-Content -LiteralPath $Log -Encoding UTF8 "
+        "-Value \"[$stamp] UPDATE_HELPER :: $msg\" } catch {}",
+        "}",
+        "function Move-WithRetry($src, $dst) {",
+        "  for ($i = 0; $i -lt 60; $i++) {",
+        "    try { Move-Item -LiteralPath $src -Destination $dst -Force "
+        "-ErrorAction Stop; return $true }",
+        "    catch { Start-Sleep -Milliseconds 500 }",
+        "  }",
+        "  return $false",
+        "}",
+        "Write-UpdateLog \"inicio: aguardando PID $TargetPid encerrar "
+        "(alvo v$Version)\"",
+        "$deadline = (Get-Date).AddSeconds(120)",
+        "$oldGone = $false",
+        "while ((Get-Date) -lt $deadline) {",
+        "  $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue",
+        "  if (-not $proc -or $proc.ProcessName -ne $ProcessName) "
+        "{ $oldGone = $true; break }",
+        "  Start-Sleep -Milliseconds 250",
+        "}",
+        "if (-not $oldGone) {",
+        "  Write-UpdateLog 'timeout: processo antigo nao encerrou; "
+        "troca cancelada sem abrir segunda instancia'",
+        "  try { Set-Content -LiteralPath $Flag -Encoding UTF8 -Value "
+        "('A atualização não foi aplicada porque o GS Boost não fechou "
+        "a tempo. Feche o programa e tente atualizar de novo.') } catch {}",
+        "  exit 1",
+        "}",
+        "Write-UpdateLog 'processo antigo encerrado; iniciando troca'",
+        "$swapped = $false",
+        "try { if (Test-Path -LiteralPath $Bak) "
+        "{ Remove-Item -LiteralPath $Bak -Force -ErrorAction Stop } } "
+        "catch { Write-UpdateLog \"aviso: nao removeu .bak antigo: $_\" }",
+        "if (Move-WithRetry $Current $Bak) {",
+        "  Write-UpdateLog 'atual movido para .bak'",
+        "  if (Move-WithRetry $New $Current) {",
+        "    $swapped = $true",
+        "    Write-UpdateLog 'novo executavel no lugar'",
+        "  } else {",
+        "    Write-UpdateLog 'falha ao mover o novo; restaurando .bak'",
+        "    if (Move-WithRetry $Bak $Current) "
+        "{ Write-UpdateLog '.bak restaurado' }",
+        "  }",
+        "} else {",
+        "  Write-UpdateLog 'falha ao mover o atual para .bak'",
+        "}",
+        "if (-not $swapped) {",
+        "  try { Set-Content -LiteralPath $Flag -Encoding UTF8 -Value "
+        "('A atualização falhou ao trocar o executável e a versão "
+        "anterior foi restaurada. Tente de novo; se persistir, baixe o "
+        "GSBoost.exe da página de releases.') } catch {}",
+        "}",
+        "try {",
+        "  Start-Process -FilePath $Current -WorkingDirectory "
+        "(Split-Path -Parent $Current)",
+        "  Write-UpdateLog 'executavel relancado'",
+        "} catch {",
+        "  Write-UpdateLog \"falha ao relancar: $_\"",
+        "}",
+        "try { Remove-Item -LiteralPath $PSCommandPath -Force } catch {}",
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def perform_update_swap(current_exe: Path, new_exe: Path,
+                        log: Any = None) -> bool:
+    """Sequência de troca (mesma do helper), executável/testável.
+
+    atual -> .bak, novo -> atual; se o segundo passo falhar, restaura
+    o .bak. Retorna True só se o novo ficou no lugar."""
+    current_exe, new_exe = Path(current_exe), Path(new_exe)
+    bak = Path(str(current_exe) + ".bak")
+
+    def note(message: str) -> None:
+        if log is not None:
+            log(message)
+
+    try:
+        bak.unlink(missing_ok=True)
+    except OSError as exc:
+        note(f"aviso: não removeu .bak antigo: {exc}")
+    try:
+        current_exe.replace(bak)
+    except OSError as exc:
+        note(f"falha ao mover o atual para .bak: {exc}")
+        return False
+    note("atual movido para .bak")
+    try:
+        new_exe.replace(current_exe)
+    except OSError as exc:
+        note(f"falha ao mover o novo ({exc}); restaurando .bak")
+        try:
+            bak.replace(current_exe)
+            note(".bak restaurado")
+        except OSError as restore_exc:
+            note(f"falha ao restaurar .bak: {restore_exc}")
+        return False
+    note("novo executável no lugar")
+    return True
+
+
+def launch_update_helper(current_exe: Path, new_exe: Path, version: str,
+                         pid: int | None = None) -> Path:
+    """Grava e dispara o helper destacado (sobrevive ao fechamento)."""
+    updates_dir = app_data_dir() / "updates"
+    updates_dir.mkdir(parents=True, exist_ok=True)
+    script = updates_dir / "aplicar-atualizacao.ps1"
+    script.write_text(
+        build_update_helper_script(current_exe, new_exe,
+                                   pid or os.getpid(), log_file(),
+                                   update_failure_flag(), version),
+        encoding="utf-8-sig")  # BOM: PowerShell lê acentos sem garble
+    kwargs = hidden_subprocess_kwargs()
+    if IS_WINDOWS:
+        # destacado: não morre junto com o app que vai fechar
+        kwargs["creationflags"] = (
+            kwargs.get("creationflags", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
+    subprocess.Popen(
+        ["powershell", "-NoProfile", "-WindowStyle", "Hidden",
+         "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        close_fds=True, **kwargs)
+    log_event("UPDATE_APLICANDO",
+              f"v{version} helper={script} pid={pid or os.getpid()}")
+    return script
+
+
+def prepare_update(url: str | None = None, progress_cb: Any = None,
+                   current_exe: Path | None = None,
+                   frozen: bool | None = None) -> dict:
+    """Baixa a nova versão e confere o SHA256, sem trocar nada ainda.
+
+    No .exe compilado, o download vai para ``GSBoost.exe.new`` ao lado
+    do executável atual (mesma pasta = troca por rename, sem copiar
+    entre volumes); se a pasta não for gravável, cai para a pasta de
+    dados. Retorna dict com status:
+    up_to_date | refused | downloaded (script) | ready (troca pronta).
     """
     manifest = fetch_manifest(url)
-    if not is_newer(manifest["version"]):
-        return f"Você já está na versão mais recente ({VERSION})."
-    dest_dir = app_data_dir() / "updates"
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / f"{EXE_NAME}-{manifest['version']}.exe"
-    request = urllib.request.Request(manifest["url"],
-                                     headers={"User-Agent": f"{APP_NAME}/{VERSION}"})
-    with urllib.request.urlopen(request, timeout=120) as response, dest.open("wb") as fh:
+    version = manifest["version"]
+    if not is_newer(version):
+        return {"status": "up_to_date", "version": version,
+                "message": f"Você já está na versão mais recente ({VERSION})."}
+    if frozen is None:
+        frozen = bool(getattr(sys, "frozen", False))
+    exe_path = Path(current_exe) if current_exe else Path(sys.executable)
+    if IS_WINDOWS and frozen:
+        dest = Path(str(exe_path) + ".new")
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            probe = dest.with_suffix(dest.suffix + ".probe")
+            probe.write_bytes(b"")
+            probe.unlink(missing_ok=True)
+        except OSError:
+            dest_dir = app_data_dir() / "updates"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / f"{EXE_NAME}-{version}.exe.new"
+            log_event("UPDATE_AVISO",
+                      "pasta do exe sem escrita; download em " + str(dest))
+    else:
+        dest_dir = app_data_dir() / "updates"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{EXE_NAME}-{version}.exe"
+    request = urllib.request.Request(
+        manifest["url"], headers={"User-Agent": f"{APP_NAME}/{VERSION}"})
+    downloaded = 0
+    with urllib.request.urlopen(request, timeout=120) as response, \
+            dest.open("wb") as fh:
+        total = int(response.headers.get("Content-Length") or 0) or None
         while True:
             chunk = response.read(1024 * 256)
             if not chunk:
                 break
             fh.write(chunk)
-    actual = sha256_of(dest)
-    if actual != manifest["sha256"]:
+            downloaded += len(chunk)
+            if progress_cb is not None:
+                progress_cb(downloaded, total)
+    if sha256_of(dest) != manifest["sha256"]:
         dest.unlink(missing_ok=True)
-        log_event("UPDATE_RECUSADO", f"sha256 divergente v{manifest['version']}")
-        return "Download recusado: o SHA256 não confere. Nada foi instalado."
-    log_event("UPDATE_BAIXADO", f"v{manifest['version']} sha256 ok -> {dest}")
-
-    frozen = getattr(sys, "frozen", False)
+        log_event("UPDATE_RECUSADO", f"sha256 divergente v{version}")
+        return {"status": "refused", "version": version,
+                "message": "Download recusado: o SHA256 não confere. "
+                           "Nada foi instalado."}
+    log_event("UPDATE_BAIXADO", f"v{version} sha256 ok -> {dest}")
     if not (IS_WINDOWS and frozen):
-        return (f"Nova versão {manifest['version']} baixada e verificada em {dest}. "
-                "Como você está rodando pelo script Python, a troca automática "
-                "só acontece na versão .exe compilada.")
-    current_exe = Path(sys.executable)
-    bat = dest_dir / "aplicar-atualizacao.bat"
-    bat.write_text(
-        "@echo off\r\n"
-        "timeout /t 2 /nobreak >nul\r\n"
-        f'copy /y "{current_exe}" "{current_exe}.bak" >nul\r\n'
-        f'copy /y "{dest}" "{current_exe}" >nul\r\n'
-        f'start "" "{current_exe}"\r\n', encoding="utf-8")
-    subprocess.Popen(["cmd", "/c", str(bat)], **hidden_subprocess_kwargs())
-    log_event("UPDATE_APLICANDO", f"v{manifest['version']} via {bat}")
-    return (f"Atualização {manifest['version']} verificada. O app vai fechar, "
-            "trocar o executável (guardando .bak da versão atual) e reabrir.")
+        return {"status": "downloaded", "version": version,
+                "new_path": str(dest),
+                "message": f"Nova versão {version} baixada e verificada "
+                           f"em {dest}. Como você está rodando pelo "
+                           "script Python, a troca automática só "
+                           "acontece na versão .exe compilada."}
+    return {"status": "ready", "version": version,
+            "new_path": str(dest), "current_exe": str(exe_path),
+            "message": f"Atualização {version} verificada. O app vai "
+                       "fechar, trocar o executável (guardando .bak da "
+                       "versão atual) e reabrir já atualizado."}
 
+
+def start_update(url: str | None = None, progress_cb: Any = None) -> dict:
+    """Prepara e, se a troca estiver pronta, dispara o helper.
+
+    Quem chama (GUI/CLI) deve encerrar o processo logo em seguida: o
+    helper espera este PID fechar para trocar o executável e relançar.
+    """
+    result = prepare_update(url=url, progress_cb=progress_cb)
+    if result["status"] == "ready":
+        launch_update_helper(Path(result["current_exe"]),
+                             Path(result["new_path"]),
+                             result["version"])
+        result["status"] = "applying"
+    return result
+
+
+def download_update(url: str | None = None) -> str:
+    """Compat. CLI: baixa, confere o SHA256 e agenda a troca do .exe.
+
+    Em modo script (.py) apenas baixa e informa o caminho — não substitui
+    nada. No .exe, o helper espera este processo encerrar (o CLI sai
+    logo depois) para trocar e relançar."""
+    return start_update(url=url)["message"]
+
+
+# ---------------------------------------------------------------------------
+# Instância única: nunca dois GS Boost abertos ao mesmo tempo (o bug do
+# update deixava duas janelas na versão antiga). Mutex nomeado no
+# Windows, segurado pelo processo inteiro; a segunda abertura foca a
+# janela existente e sai. O relançamento pós-update não é bloqueado:
+# o helper só relança depois que o PID antigo encerrou (mutex livre).
+# ---------------------------------------------------------------------------
+
+SINGLE_INSTANCE_MUTEX = "Local\\GSBoost.SingleInstance"
+_single_instance_handle: Any = None
+
+
+def acquire_single_instance() -> bool:
+    """True se esta é a única instância (ou fora do Windows)."""
+    global _single_instance_handle
+    if not IS_WINDOWS:
+        return True
+    if _single_instance_handle is not None:
+        return True
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_MUTEX)
+        already = kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+        if not handle:
+            return True  # sem mutex, melhor abrir do que travar o usuário
+        if already:
+            kernel32.CloseHandle(handle)
+            return False
+        _single_instance_handle = handle
+        return True
+    except Exception:
+        return True
+
+
+def focus_existing_window() -> bool:
+    """Traz a janela do GS Boost já aberto para a frente (best-effort)."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        found: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _enum(hwnd, _lparam):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length:
+                buffer = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buffer, length + 1)
+                if buffer.value.startswith(APP_NAME):
+                    found.append(hwnd)
+                    return False
+            return True
+
+        user32.EnumWindows(_enum, 0)
+        if not found:
+            return False
+        hwnd = found[0]
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
 
 
 
@@ -3832,6 +4158,30 @@ def visible_pages(status: dict) -> list[str]:
     return pages
 
 
+def nav_item_state(name: str, active_name: str | None,
+                   hover_name: str | None) -> tuple[bool, bool]:
+    """(ativo, hover) de um item da sidebar.
+
+    Estado único: só a página selecionada está ativa e só o item sob
+    o mouse está em hover — nunca vários itens "acesos" ao mesmo
+    tempo (bug real da v0.5.3: o Leave do canvas se perdia ao
+    redesenhar os itens sob o ponteiro e o hover ficava preso)."""
+    return (name == active_name, name == hover_name)
+
+
+def hover_name_at(rects: dict[str, tuple[int, int, int, int]],
+                  x: int, y: int) -> str | None:
+    """Item da sidebar sob o ponteiro (x, y absolutos), ou None.
+
+    rects: nome -> (x1, y1, x2, y2). Dirigir o hover pela posição do
+    mouse (<Motion>) é confiável mesmo passando rápido entre itens
+    ou saindo da sidebar/janela, sem depender só de Enter/Leave."""
+    for name, (x1, y1, x2, y2) in rects.items():
+        if x1 <= x < x2 and y1 <= y < y2:
+            return name
+    return None
+
+
 def generated_keys_history() -> list[dict]:
     try:
         data = json.loads(generated_keys_file().read_text(encoding="utf-8"))
@@ -4011,7 +4361,26 @@ def _chip(canvas, x: int, y: int, text: str, pal: dict,
 class _GsButton:
     """Botão arredondado do design system (primário/secundário/ghost)
     com hover, pressed e disabled claros. Canvas por baixo, API mínima
-    compatível com o uso atual: pack() e config(state=...)."""
+    compatível com o uso atual: pack() e config(state=...).
+
+    Instâncias se registram para a varredura de hover da janela
+    principal poder apagar qualquer hover preso (Leave perdido ao
+    redesenhar itens do canvas sob o ponteiro)."""
+
+    _instances: list[Any] = []
+
+    @classmethod
+    def clear_stale_hovers(cls, containing: Any) -> None:
+        """Apaga o hover de todo botão que não está sob o ponteiro."""
+        alive = []
+        for ref in cls._instances:
+            button = ref()
+            if button is None:
+                continue
+            alive.append(ref)
+            if button._hover and button.canvas is not containing:
+                button._on_leave()
+        cls._instances = alive
 
     def __init__(self, parent, pal: dict, text: str, command,
                  kind: str = "secondary", bg: str | None = None,
@@ -4038,9 +4407,14 @@ class _GsButton:
                                 cursor="hand2")
         self.canvas.bind("<Enter>", self._on_enter)
         self.canvas.bind("<Leave>", self._on_leave)
+        # Motion dentro do botão reafirma o hover (auto-cura se um
+        # Enter/Leave se perder no redesenho dos itens do canvas)
+        self.canvas.bind("<Motion>", self._on_enter)
         self.canvas.bind("<ButtonPress-1>", self._on_press)
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self._draw()
+        import weakref
+        _GsButton._instances.append(weakref.ref(self))
 
     def pack(self, **kwargs) -> None:
         self.canvas.pack(**kwargs)
@@ -4094,10 +4468,14 @@ class _GsButton:
                            font=("Segoe UI", self.font_size, "bold"))
 
     def _on_enter(self, _event=None) -> None:
+        if self._hover:
+            return
         self._hover = True
         self._draw()
 
     def _on_leave(self, _event=None) -> None:
+        if not self._hover and not self._pressed:
+            return
         self._hover = False
         self._pressed = False
         self._draw()
@@ -4985,6 +5363,8 @@ def _make_titlebar(root, theme_name: str, pal: dict, title: str,
                  else spec["hover_bg"])
         btn.bind("<Enter>", lambda _e, b=btn, h=hover, n=name: b.config(
             bg=h, fg="#ffffff" if n == "fechar" else spec["fg"]))
+        btn.bind("<Motion>", lambda _e, b=btn, h=hover, n=name: b.config(
+            bg=h, fg="#ffffff" if n == "fechar" else spec["fg"]))
         btn.bind("<Leave>", lambda _e, b=btn: b.config(
             bg=spec["bg"], fg=spec["muted"]))
         btn.bind("<Button-1>", lambda _e, n=name: actions[n]())
@@ -5474,6 +5854,13 @@ def _splash_window(theme_name: str) -> bool:
 
 def launch_gui() -> None:
     _set_app_user_model_id()
+    if not acquire_single_instance():
+        # já tem um GS Boost aberto: foca a janela dele e sai, sem
+        # abrir um segundo programa
+        focus_existing_window()
+        log_event("INSTANCIA_UNICA", "segunda abertura focou a janela "
+                                     "existente e saiu")
+        return
     theme = load_theme()
     while True:
         status = license_status()
@@ -5568,15 +5955,26 @@ def _launch_gui_once(theme_name: str) -> str | None:
     tk.Label(title_box, text="Diagnóstico primeiro · otimização transparente",
              font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(anchor="w", pady=(1, 0))
 
-    def header_chip(text: str, tone: str) -> None:
+    def header_chip(text: str, tone: str):
         chip_canvas = tk.Canvas(header, width=10, height=28, bg=BG,
                                 highlightthickness=0)
         width = _chip(chip_canvas, 1, 4, text, pal, tone=tone)
         chip_canvas.configure(width=width + 2)
         chip_canvas.pack(side="right", padx=(6, 0), pady=6)
+        chip_canvas._chip_width = width  # type: ignore[attr-defined]
+        return chip_canvas
 
-    header_chip(f"v{VERSION}", "accent")
+    version_chip = header_chip(f"v{VERSION}", "accent")
     header_chip(license_label(lic_status), "muted")
+
+    def set_version_chip_dot(visible: bool) -> None:
+        """Ponto de notificação no chip de versão (update disponível)."""
+        version_chip.delete("update-dot")
+        if visible:
+            x = version_chip._chip_width - 1  # type: ignore[attr-defined]
+            version_chip.create_oval(x, 1, x + 9, 10, fill=ACCENT,
+                                     outline=BG, width=2,
+                                     tags="update-dot")
 
     if not custom_chrome:  # fallback nativo: switch fica no cabeçalho
         _theme_switch(header, theme_name, pal, toggle_theme).pack(
@@ -5740,27 +6138,47 @@ def _launch_gui_once(theme_name: str) -> str | None:
         page_outers[name] = outer
         return frame
 
+    # Estado único da sidebar: página ativa + item em hover. O hover é
+    # dirigido pela posição do mouse (<Motion>), não só por
+    # Enter/Leave — na v0.5.3 o Leave se perdia ao redesenhar os
+    # itens do canvas sob o ponteiro e todos os itens por onde o
+    # mouse passava ficavam "acesos".
+    nav_state: dict[str, str | None] = {"active": "Visão geral",
+                                        "hover": None}
+
+    def refresh_nav() -> None:
+        for key, canvas in nav_buttons.items():
+            active, hover = nav_item_state(key, nav_state["active"],
+                                           nav_state["hover"])
+            draw_nav(canvas, key, active=active, hover=hover)
+
+    def set_nav_hover(name: str | None) -> None:
+        if nav_state["hover"] != name:
+            nav_state["hover"] = name
+            refresh_nav()
+
     def select_page(name: str) -> None:
         for key, outer in page_outers.items():
             outer.pack_forget()
         page_outers[name].pack(fill="both", expand=True)
-        for key, canvas in nav_buttons.items():
-            draw_nav(canvas, key, active=(key == name),
-                     hover=getattr(canvas, "_hover", False))
+        nav_state["active"] = name
+        refresh_nav()
         status.config(text=name)
 
     def draw_nav(canvas: tk.Canvas, name: str, active: bool, hover: bool) -> None:
         canvas.delete("all")
         w, h = 176, 42
+        # ativo distinto do hover: fundo + barra accent + texto forte;
+        # hover é só um realce leve, sem barra
         fill = NAV_ACTIVE if active else (NAV_HOVER if hover else SIDEBAR)
         _round_rect(canvas, 1, 1, w - 1, h - 1, 10, fill=fill,
                     outline=pal["BORDER"] if active else "")
         if active:
             _round_rect(canvas, 6, 12, 9, h - 12, 2, fill=ACCENT, outline="")
         _draw_nav_icon(canvas, name, 30, h // 2,
-                       ACCENT if active else MUTED)
+                       ACCENT if active else (FG if hover else MUTED))
         canvas.create_text(52, h // 2, text=name, anchor="w",
-                           fill=FG if active else MUTED,
+                           fill=FG if (active or hover) else MUTED,
                            font=("Segoe UI", 10,
                                  "bold" if active else "normal"))
 
@@ -5768,16 +6186,35 @@ def _launch_gui_once(theme_name: str) -> str | None:
         canvas = tk.Canvas(sidebar, width=176, height=42, bg=SIDEBAR,
                            highlightthickness=0, cursor="hand2")
         canvas.pack(padx=14, pady=2)
-        canvas._hover = False  # type: ignore[attr-defined]
         nav_buttons[name] = canvas
-        draw_nav(canvas, name, active=False, hover=False)
+        active, hover = nav_item_state(name, nav_state["active"],
+                                       nav_state["hover"])
+        draw_nav(canvas, name, active=active, hover=hover)
         canvas.bind("<Button-1>", lambda _e, n=name: select_page(n))
-        canvas.bind("<Enter>", lambda _e, c=canvas, n=name: (
-            setattr(c, "_hover", True),
-            draw_nav(c, n, active=pages[n].winfo_ismapped(), hover=True)))
-        canvas.bind("<Leave>", lambda _e, c=canvas, n=name: (
-            setattr(c, "_hover", False),
-            draw_nav(c, n, active=pages[n].winfo_ismapped(), hover=False)))
+        canvas.bind("<Enter>", lambda _e, n=name: set_nav_hover(n))
+        canvas.bind("<Leave>", lambda _e, n=name: (
+            set_nav_hover(None) if nav_state["hover"] == n else None))
+
+    def _on_pointer_motion(event) -> None:
+        """Varredura de hover: só o item/botão sob o mouse fica aceso,
+        mesmo passando rápido entre itens ou saindo da sidebar."""
+        try:
+            containing = root.winfo_containing(event.x_root, event.y_root)
+        except Exception:
+            containing = None
+        rects = {}
+        for key, canvas in nav_buttons.items():
+            try:
+                x1, y1 = canvas.winfo_rootx(), canvas.winfo_rooty()
+                rects[key] = (x1, y1, x1 + canvas.winfo_width(),
+                              y1 + canvas.winfo_height())
+            except Exception:
+                continue
+        set_nav_hover(hover_name_at(rects, event.x_root, event.y_root))
+        _GsButton.clear_stale_hovers(containing)
+
+    root.bind_all("<Motion>", _on_pointer_motion, add="+")
+    sidebar.bind("<Leave>", lambda _e: set_nav_hover(None))
 
     def scrollable_page(name: str) -> tk.Frame:
         """Página com rolagem vertical (conteúdo mais alto que a janela)."""
@@ -6153,6 +6590,199 @@ def _launch_gui_once(theme_name: str) -> str | None:
     frame = scrollable_page("Visão geral")
     tk.Label(frame, text="Visão geral", font=("Segoe UI", 16, "bold"),
              fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+    # ---- aviso de atualização na tela inicial (cliente e admin) ----
+    # Verificação silenciosa ao abrir; havendo versão nova, banner
+    # discreto aqui no topo da Visão geral (não fica escondido no
+    # Administrador). "Depois" dispensa só aquela versão.
+    update_state: dict[str, Any] = {"version": "", "busy": False,
+                                    "mode": ""}
+    update_banner = tk.Frame(frame, bg=pal["ACCENT_SOFT"],
+                             highlightthickness=1,
+                             highlightbackground=ACCENT)
+    update_banner_inner = tk.Frame(update_banner, bg=pal["ACCENT_SOFT"])
+    update_banner_inner.pack(fill="x", padx=14, pady=10)
+    update_banner_label = tk.Label(
+        update_banner_inner, text="", font=("Segoe UI", 10, "bold"),
+        fg=FG, bg=pal["ACCENT_SOFT"], anchor="w", justify="left",
+        wraplength=430)
+    update_banner_label.pack(side="left", fill="x", expand=True)
+    update_progress = tk.Canvas(update_banner, height=8,
+                                bg=pal["ACCENT_SOFT"],
+                                highlightthickness=0)
+    update_progress_state = {"fracao": 0.0}
+
+    def draw_update_progress(_event=None) -> None:
+        update_progress.delete("all")
+        w = update_progress.winfo_width()
+        if w < 40:
+            return
+        _round_rect(update_progress, 1, 1, w - 1, 7, 3, fill=OFF,
+                    outline="")
+        fill_w = int((w - 2) * max(0.0, min(
+            1.0, update_progress_state["fracao"])))
+        if fill_w > 8:
+            _round_rect(update_progress, 1, 1, 1 + fill_w, 7, 3,
+                        fill=ACCENT, outline="")
+
+    update_progress.bind("<Configure>", draw_update_progress)
+
+    def hide_update_banner() -> None:
+        update_banner.pack_forget()
+        update_progress.pack_forget()
+
+    def show_update_banner(text: str, mode: str) -> None:
+        update_state["mode"] = mode
+        update_banner_label.config(text=text)
+        update_now_button.canvas.pack_forget()
+        update_later_button.canvas.pack_forget()
+        if mode == "update":
+            update_now_button.canvas.pack(side="right", padx=(8, 0))
+            update_later_button.canvas.pack(side="right", padx=(8, 0))
+        else:  # aviso (ex.: falha da troca anterior): só fechar
+            update_later_button.canvas.pack(side="right", padx=(8, 0))
+        if not update_banner.winfo_ismapped():
+            update_banner.pack(fill="x", padx=6, pady=(2, 8),
+                               before=summary_label)
+
+    def close_for_update() -> None:
+        """Fecha de verdade para o helper trocar o executável.
+
+        Sem aviso de reinicialização pendente e sem reabrir splash:
+        o helper espera este PID encerrar, troca e relança o novo."""
+        restart["theme"] = None
+        log_event("UPDATE_FECHANDO", "app fechando para a troca")
+        root.destroy()
+
+    def do_update_now() -> None:
+        if update_state["busy"]:
+            return
+        update_state["busy"] = True
+        update_now_button.config(state="disabled")
+        update_later_button.config(state="disabled")
+        update_banner_label.config(
+            text=f"Baixando a versão {update_state['version']}…")
+        update_progress_state["fracao"] = 0.0
+        update_progress.pack(fill="x", padx=14, pady=(0, 10))
+        draw_update_progress()
+        import queue as queue_module
+        events: queue_module.Queue = queue_module.Queue()
+
+        def worker() -> None:
+            try:
+                result = start_update(
+                    progress_cb=lambda done, total: events.put(
+                        ("progress", done, total)))
+                events.put(("done", result, None))
+            except Exception as exc:  # rede/disco: avisar sem quebrar
+                events.put(("error", str(exc), None))
+
+        def poll() -> None:
+            try:
+                while True:
+                    kind, value, total = events.get_nowait()
+                    if kind == "progress":
+                        if total:
+                            pct = value * 100 // total
+                            update_progress_state["fracao"] = value / total
+                            update_banner_label.config(
+                                text=f"Baixando a versão "
+                                     f"{update_state['version']}… {pct}%")
+                        else:
+                            update_banner_label.config(
+                                text=f"Baixando a versão "
+                                     f"{update_state['version']}… "
+                                     f"{value // 1024} KB")
+                        draw_update_progress()
+                    elif kind == "done":
+                        finish_update(value)
+                        return
+                    else:
+                        finish_update({"status": "error",
+                                       "message": f"Falha na atualização: "
+                                                  f"{value}"})
+                        return
+            except queue_module.Empty:
+                pass
+            root.after(120, poll)
+
+        def finish_update(result: dict) -> None:
+            update_state["busy"] = False
+            update_progress.pack_forget()
+            update_banner_label.config(text=result["message"])
+            status.config(text=result["message"][:110])
+            if result["status"] == "applying":
+                # helper já disparado: fechar para ele trocar e relançar
+                root.after(700, close_for_update)
+                return
+            update_later_button.config(state="normal")
+            update_state["mode"] = "aviso"
+
+        threading.Thread(target=worker, daemon=True).start()
+        root.after(120, poll)
+
+    def dismiss_update_banner() -> None:
+        if update_state["busy"]:
+            return
+        if update_state["mode"] == "update" and update_state["version"]:
+            dismiss_update_version(update_state["version"])
+            set_version_chip_dot(False)
+        hide_update_banner()
+
+    update_now_button = _GsButton(update_banner_inner, pal,
+                                  "Atualizar agora", do_update_now,
+                                  kind="primary", bg=pal["ACCENT_SOFT"])
+    update_later_button = _GsButton(update_banner_inner, pal, "Depois",
+                                    dismiss_update_banner, kind="ghost",
+                                    bg=pal["ACCENT_SOFT"])
+
+    def check_update_on_open() -> None:
+        """Verificação silenciosa ao abrir: erro de rede = só log."""
+        failure = consume_update_failure()
+        if failure:
+            show_update_banner("⚠ " + failure, mode="aviso")
+            status.config(text=failure[:110])
+
+        import queue as queue_module
+        found: queue_module.Queue = queue_module.Queue()
+
+        def worker() -> None:
+            try:
+                manifest = fetch_manifest()
+            except Exception as exc:
+                log_event("UPDATE_CHECK_FALHOU", str(exc))
+                found.put(None)
+                return
+            decision = update_decision(manifest,
+                                       dismissed_version=
+                                       dismissed_update_version())
+            if not decision["mostrar_banner"]:
+                if decision["atualizacao_disponivel"]:
+                    log_event("UPDATE_DISPONIVEL_DISPENSADO",
+                              f"v{decision['versao_disponivel']}")
+                found.put(None)
+                return
+            log_event("UPDATE_DISPONIVEL",
+                      f"v{decision['versao_disponivel']} "
+                      f"(atual {VERSION})")
+            found.put(decision["versao_disponivel"])
+
+        def poll() -> None:
+            try:
+                version = found.get_nowait()
+            except queue_module.Empty:
+                root.after(200, poll)
+                return
+            if version:
+                update_state["version"] = version
+                set_version_chip_dot(True)
+                if update_state["mode"] != "aviso":
+                    show_update_banner(
+                        f"✨ Nova versão disponível: {version} "
+                        f"(você está na {VERSION})", mode="update")
+
+        threading.Thread(target=worker, daemon=True).start()
+        root.after(200, poll)
+
     summary_label = tk.Label(frame, text="Lendo informações do PC…",
                              font=("Segoe UI", 11, "bold"), fg=FG, bg=BG)
     summary_label.pack(anchor="w", padx=6, pady=(2, 4))
@@ -7541,12 +8171,42 @@ def _launch_gui_once(theme_name: str) -> str | None:
             messagebox.askyesno(APP_NAME, "Reverter todas as alterações usando o backup?")
             and (show("admin", "\n".join(restore_all()) + "\n\n" + read_admin_log()),
                  refresh_toggles())))
-        btn(bar, "Verificar atualização",
-            lambda: show("admin", _safe_update_check()))
-        btn(bar, "Baixar e instalar atualização", lambda: (
-            messagebox.askyesno(APP_NAME, "Baixar a nova versão, conferir o "
-                                          "SHA256 e atualizar?")
-            and show("admin", _safe_update_install())), primary=True)
+        def admin_check_update() -> None:
+            show("admin", "Verificando atualização…")
+            run_async(_safe_update_check,
+                      lambda text: show("admin", text))
+            check_update_on_open()  # banner/dot acompanham o resultado
+
+        def admin_install_update() -> None:
+            if not messagebox.askyesno(
+                    APP_NAME, "Baixar a nova versão, conferir o "
+                              "SHA256 e atualizar? O app fecha, troca o "
+                              "executável e reabre já atualizado."):
+                return
+
+            def found(manifest) -> None:
+                if isinstance(manifest, str):  # erro do run_async
+                    show("admin", manifest)
+                    return
+                decision = update_decision(manifest)
+                if not decision["atualizacao_disponivel"]:
+                    show("admin", f"Você já está na versão mais "
+                                  f"recente ({VERSION}).")
+                    return
+                update_state["version"] = decision["versao_disponivel"]
+                set_version_chip_dot(True)
+                select_page("Visão geral")
+                show_update_banner(
+                    f"✨ Nova versão disponível: "
+                    f"{decision['versao_disponivel']} "
+                    f"(você está na {VERSION})", mode="update")
+                do_update_now()
+
+            run_async(fetch_manifest, found)
+
+        btn(bar, "Verificar atualização", admin_check_update)
+        btn(bar, "Baixar e instalar atualização", admin_install_update,
+            primary=True)
 
         # gerador de keys
         tk.Label(frame, text="🔑 Gerar key de cliente",
@@ -7719,6 +8379,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     select_page("Visão geral")
     root.after(300, refresh_home)
+    root.after(900, check_update_on_open)
     log_event("APP_ABERTO",
               f"versao={VERSION} licenca={license_label(lic_status)}")
     root.mainloop()

@@ -551,3 +551,40 @@ O teste agora controla as GUIDs (isolamento de ambiente) e cobre
 explicitamente a inclusão do Nagle; o SCAN da Limpeza com `roots`
 analisa só as categorias pedidas, sem varrer pastas reais do
 sistema em teste. Sem mudança de comportamento no app.
+
+### Correção v0.5.4 — atualizador + aviso na tela inicial
+
+Bug real ao atualizar pelo app (0.5.1 → 0.5.3): abriam **dois
+programas, ambos na versão antiga**. Causa: o `.bat` de troca esperava
+só 2 segundos, copiava por cima do executável ainda em uso (falha
+silenciosa, sem checar erro), relançava o `.exe` antigo — e o app
+nunca fechava. Correção:
+
+- Download para `GSBoost.exe.new` **ao lado do executável**, com
+  conferência de SHA256 antes de qualquer troca.
+- Helper PowerShell destacado que **espera o PID atual encerrar**
+  (timeout de 120s), move o atual para `.bak`, move o `.new` para o
+  lugar com retries, relança o novo e se encerra — caminhos com
+  espaços citados corretamente e cada passo registrado no log do
+  Administrador. Se a troca falhar, restaura o `.bak`, relança a
+  versão anterior e deixa um aviso claro na próxima abertura. Se o
+  app não fechar a tempo, a troca é cancelada sem abrir uma segunda
+  instância.
+- O app **fecha de verdade** ao aplicar a atualização e tem **trava
+  de instância única** (mutex nomeado): abrir de novo foca a janela
+  existente e sai. O relançamento pós-update não é bloqueado porque
+  o helper só relança depois que o processo antigo encerrou.
+- **Aviso de atualização na tela inicial**: ao abrir, o app verifica
+  silenciosamente (erro de rede = só log, sem pop-up) e, havendo
+  versão nova, mostra um banner discreto no topo da Visão geral —
+  "Nova versão disponível … Atualizar agora / Depois" — com progresso
+  do download no próprio banner e ponto de notificação no chip de
+  versão. Vale para cliente e admin; "Depois" dispensa só aquela
+  versão. Os controles continuam também no Administrador.
+- **Hover da sidebar corrigido**: passar o mouse pelo menu lateral
+  deixava todos os itens "acesos" (o evento Leave do canvas se perdia
+  ao redesenhar os itens sob o ponteiro). Agora o hover é um estado
+  único dirigido pela posição do mouse: só o item sob o ponteiro
+  acende, apaga ao sair — inclusive passando rápido entre itens ou
+  saindo da sidebar — e o item ativo continua destacado de forma
+  distinta. Botões ganharam a mesma varredura anti-hover-preso.
