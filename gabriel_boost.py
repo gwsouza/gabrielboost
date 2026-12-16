@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.5 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.6 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.5"
+VERSION = "0.5.6"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -547,6 +547,22 @@ def log_event(action: str, detail: str = "") -> None:
             fh.write(f"[{stamp}] {action}" + (f" :: {detail}" if detail else "") + "\n")
     except OSError:
         pass
+
+
+def update_log_file() -> Path:
+    """Log dedicado do atualizador (cada passo da troca, com erro)."""
+    return app_data_dir() / "update.log"
+
+
+def log_update(message: str) -> None:
+    """Registra um passo da atualização em update.log E no admin.log."""
+    try:
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with update_log_file().open("a", encoding="utf-8") as fh:
+            fh.write(f"[{stamp}] UPDATE :: {message}\n")
+    except OSError:
+        pass
+    log_event("UPDATE", message)
 
 
 def read_admin_log(max_lines: int = 300) -> str:
@@ -1849,7 +1865,7 @@ def build_update_helper_script(current_exe: Path, new_exe: Path, pid: int,
         "-Value \"[$stamp] UPDATE_HELPER :: $msg\" } catch {}",
         "}",
         "function Move-WithRetry($src, $dst) {",
-        "  for ($i = 0; $i -lt 60; $i++) {",
+        "  for ($i = 0; $i -lt 240; $i++) {",
         "    try { Move-Item -LiteralPath $src -Destination $dst -Force "
         "-ErrorAction Stop; return $true }",
         "    catch { Start-Sleep -Milliseconds 500 }",
@@ -1910,9 +1926,37 @@ def build_update_helper_script(current_exe: Path, new_exe: Path, pid: int,
     return "\r\n".join(lines) + "\r\n"
 
 
+def move_with_retry(src: Path, dst: Path, attempts: int = 240,
+                    delay: float = 0.5, sleep: Any = time.sleep,
+                    log: Any = None) -> bool:
+    """Move com retries longos (até ~2 min): cobre o bootloader pai do
+    PyInstaller onefile ainda segurando o .exe, o Defender escaneando o
+    arquivo novo e a sincronização do OneDrive travando o Desktop."""
+    if not Path(src).exists():
+        if log is not None:
+            log(f"origem inexistente, sem retry: {src}")
+        return False
+    last_exc: OSError | None = None
+    for attempt in range(max(1, attempts)):
+        try:
+            Path(src).replace(dst)
+            if attempt and log is not None:
+                log(f"moveu {src} -> {dst} na tentativa {attempt + 1}")
+            return True
+        except OSError as exc:
+            last_exc = exc
+            if attempt + 1 < attempts:
+                sleep(delay)
+    if log is not None:
+        log(f"falha ao mover {src} -> {dst} após {attempts} "
+            f"tentativas: {last_exc}")
+    return False
+
+
 def perform_update_swap(current_exe: Path, new_exe: Path,
-                        log: Any = None) -> bool:
-    """Sequência de troca (mesma do helper), executável/testável.
+                        log: Any = None, attempts: int = 240,
+                        sleep: Any = time.sleep) -> bool:
+    """Sequência de troca do executável, executável/testável.
 
     atual -> .bak, novo -> atual; se o segundo passo falhar, restaura
     o .bak. Retorna True só se o novo ficou no lugar."""
@@ -1927,50 +1971,214 @@ def perform_update_swap(current_exe: Path, new_exe: Path,
         bak.unlink(missing_ok=True)
     except OSError as exc:
         note(f"aviso: não removeu .bak antigo: {exc}")
-    try:
-        current_exe.replace(bak)
-    except OSError as exc:
-        note(f"falha ao mover o atual para .bak: {exc}")
+    if not move_with_retry(current_exe, bak, attempts, sleep=sleep,
+                           log=note):
+        note("falha ao mover o atual para .bak")
         return False
     note("atual movido para .bak")
-    try:
-        new_exe.replace(current_exe)
-    except OSError as exc:
-        note(f"falha ao mover o novo ({exc}); restaurando .bak")
-        try:
-            bak.replace(current_exe)
+    if not move_with_retry(new_exe, current_exe, attempts, sleep=sleep,
+                           log=note):
+        note("falha ao mover o novo; restaurando .bak")
+        if move_with_retry(bak, current_exe, attempts, sleep=sleep,
+                           log=note):
             note(".bak restaurado")
-        except OSError as restore_exc:
-            note(f"falha ao restaurar .bak: {restore_exc}")
+        else:
+            note("FALHA ao restaurar .bak — executável ficou em "
+                 f"{bak}")
         return False
     note("novo executável no lugar")
     return True
 
 
+# Flags de criação para o aplicador destacado. NUNCA DETACHED_PROCESS
+# para PowerShell: sem console nenhum, o Windows PowerShell 5.1 sai com
+# código 0 ANTES de ler o -File (foi o bug real da v0.5.4→0.5.5: o
+# helper .ps1 nunca executou nem logou, o app fechou e não reabriu).
+# CREATE_NO_WINDOW dá um console oculto funcional; CREATE_NEW_PROCESS_
+# GROUP separa do grupo do pai; CREATE_BREAKAWAY_FROM_JOB escapa de job
+# object do pai (se houver) para não morrer junto com ele.
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def detached_creationflags(breakaway: bool = True) -> int:
+    flags = (getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW)
+             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP",
+                       0x00000200))
+    if breakaway:
+        flags |= CREATE_BREAKAWAY_FROM_JOB
+    return flags
+
+
+def popen_detached(cmd: list[str], cwd: str | None = None) -> Any:
+    """Dispara processo destacado que sobrevive ao fechamento do pai.
+
+    Tenta com BREAKAWAY_FROM_JOB; se o job do pai não permitir
+    breakaway (CreateProcess falha), tenta de novo sem ele."""
+    kwargs: dict[str, Any] = {
+        "close_fds": True,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if cwd:
+        kwargs["cwd"] = cwd
+    if not IS_WINDOWS:
+        kwargs["start_new_session"] = True
+        return subprocess.Popen(cmd, **kwargs)
+    startupinfo = hidden_subprocess_kwargs().get("startupinfo")
+    if startupinfo is not None:
+        kwargs["startupinfo"] = startupinfo
+    try:
+        return subprocess.Popen(
+            cmd, creationflags=detached_creationflags(True), **kwargs)
+    except OSError:
+        return subprocess.Popen(
+            cmd, creationflags=detached_creationflags(False), **kwargs)
+
+
+def pid_alive(pid: int) -> bool:
+    """True se o PID ainda existe (Windows via OpenProcess)."""
+    if pid <= 0:
+        return False
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+            handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, pid)
+            if not handle:
+                return False
+            try:
+                # WAIT_TIMEOUT (0x102) = ainda rodando
+                return kernel32.WaitForSingleObject(handle, 0) == 0x102
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def wait_for_pid_exit(pid: int, timeout: float = 120.0,
+                      alive: Any = pid_alive,
+                      sleep: Any = time.sleep,
+                      clock: Any = time.monotonic) -> bool:
+    """Espera o PID encerrar de verdade; False se estourar o timeout."""
+    deadline = clock() + timeout
+    while alive(pid):
+        if clock() >= deadline:
+            return False
+        sleep(0.25)
+    return True
+
+
+def build_apply_update_command(updater_exe: Path, current_exe: Path,
+                               new_exe: Path, pid: int,
+                               version: str = "") -> list[str]:
+    return [str(updater_exe), "--apply-update", str(current_exe),
+            str(new_exe), str(int(pid)), str(version)]
+
+
+def relaunch_exe(exe: Path) -> bool:
+    """Relança o executável (novo ou restaurado), destacado."""
+    try:
+        popen_detached([str(exe)], cwd=str(Path(exe).parent))
+        log_update(f"executável relançado: {exe}")
+        return True
+    except OSError as exc:
+        log_update(f"FALHA ao relançar {exe}: {exc!r}")
+        return False
+
+
+def apply_update(current_exe: Path, new_exe: Path, pid: int,
+                 version: str = "") -> int:
+    """Aplicador da atualização (rodado pelo exe NOVO, --apply-update).
+
+    Sem PowerShell no caminho: espera o app antigo encerrar, troca o
+    executável com retries longos (OneDrive/Defender/bootloader),
+    relança — inclusive em rollback — e loga cada passo em
+    update.log. Retorna 0 se a nova versão ficou no lugar."""
+    current_exe, new_exe = Path(current_exe), Path(new_exe)
+    log_update(f"aplicador iniciado: aguardando PID {pid} encerrar "
+               f"(alvo v{version}, atual={current_exe}, novo={new_exe})")
+    if not wait_for_pid_exit(pid):
+        log_update("timeout: processo antigo não encerrou; troca "
+                   "cancelada sem abrir segunda instância")
+        try:
+            update_failure_flag().write_text(
+                "A atualização não foi aplicada porque o GS Boost não "
+                "fechou a tempo. Feche o programa e tente atualizar "
+                "de novo.", encoding="utf-8")
+        except OSError:
+            pass
+        return 1
+    log_update("processo antigo encerrado; iniciando troca")
+    swapped = perform_update_swap(current_exe, new_exe, log=log_update)
+    if not swapped:
+        try:
+            update_failure_flag().write_text(
+                "A atualização falhou ao trocar o executável e a "
+                "versão anterior foi restaurada. Tente de novo; se "
+                "persistir, baixe o GSBoost.exe da página de "
+                "releases.", encoding="utf-8")
+        except OSError:
+            pass
+    # relançamento garantido: novo se trocou, anterior se restaurou
+    if current_exe.exists():
+        relaunch_exe(current_exe)
+    else:
+        bak = Path(str(current_exe) + ".bak")
+        log_update(f"executável ausente após a troca; tentando {bak}")
+        if bak.exists():
+            relaunch_exe(bak)
+    log_update(f"aplicador concluído: swapped={swapped}")
+    return 0 if swapped else 1
+
+
 def launch_update_helper(current_exe: Path, new_exe: Path, version: str,
                          pid: int | None = None) -> Path:
-    """Grava e dispara o helper destacado (sobrevive ao fechamento)."""
+    """Dispara o aplicador destacado (sobrevive ao fechamento do app).
+
+    Caminho principal SEM PowerShell: copia o exe novo para
+    updates/GSBoost-updater.exe e o roda com --apply-update — ele
+    espera este PID fechar, troca o executável e relança. (O helper
+    .ps1 anterior nunca executou no Windows real: lançado com
+    DETACHED_PROCESS, o PowerShell 5.1 sem console sai antes de ler
+    o -File, mesmo com -ExecutionPolicy Bypass.)
+
+    Se copiar/disparar o aplicador falhar, cai para o script
+    PowerShell — agora com CREATE_NO_WINDOW (console oculto
+    funcional), nunca DETACHED_PROCESS."""
     updates_dir = app_data_dir() / "updates"
     updates_dir.mkdir(parents=True, exist_ok=True)
+    target_pid = pid or os.getpid()
+    updater = updates_dir / f"{EXE_NAME}-updater-{version}.exe"
+    try:
+        shutil.copyfile(new_exe, updater)
+        popen_detached(build_apply_update_command(
+            updater, current_exe, new_exe, target_pid, version))
+        log_event("UPDATE_APLICANDO",
+                  f"v{version} aplicador={updater} pid={target_pid}")
+        log_update(f"aplicador disparado: {updater} "
+                   f"(aguardando PID {target_pid})")
+        return updater
+    except OSError as exc:
+        log_update(f"aplicador exe falhou ({exc!r}); usando "
+                   "PowerShell como reserva")
     script = updates_dir / "aplicar-atualizacao.ps1"
     script.write_text(
         build_update_helper_script(current_exe, new_exe,
-                                   pid or os.getpid(), log_file(),
+                                   target_pid, update_log_file(),
                                    update_failure_flag(), version),
         encoding="utf-8-sig")  # BOM: PowerShell lê acentos sem garble
-    kwargs = hidden_subprocess_kwargs()
-    if IS_WINDOWS:
-        # destacado: não morre junto com o app que vai fechar
-        kwargs["creationflags"] = (
-            kwargs.get("creationflags", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
-    subprocess.Popen(
+    popen_detached(
         ["powershell", "-NoProfile", "-WindowStyle", "Hidden",
-         "-ExecutionPolicy", "Bypass", "-File", str(script)],
-        close_fds=True, **kwargs)
+         "-ExecutionPolicy", "Bypass", "-File", str(script)])
     log_event("UPDATE_APLICANDO",
-              f"v{version} helper={script} pid={pid or os.getpid()}")
+              f"v{version} helper={script} pid={target_pid}")
     return script
 
 
@@ -9275,6 +9483,10 @@ def main() -> int:
                         help="verifica se há nova versão no manifesto")
     parser.add_argument("--update", action="store_true",
                         help="baixa, verifica o SHA256 e instala a nova versão")
+    parser.add_argument("--apply-update", nargs=4,
+                        metavar=("ATUAL", "NOVO", "PID", "VERSAO"),
+                        help="uso interno do atualizador: espera o PID "
+                             "fechar, troca o executável e relança")
     parser.add_argument("--overview", action="store_true",
                         help="conexão atual e Hz do monitor (só informação)")
     parser.add_argument("--admin-log", action="store_true",
@@ -9312,7 +9524,17 @@ def main() -> int:
     out: list[str] = []
     title = APP_NAME
 
-    if args.help:
+    if args.apply_update:
+        # aplicador: sem GUI, sem diálogo, sem mutex de instância
+        # única — só troca, relança e loga em update.log
+        atual, novo, pid, versao = args.apply_update
+        try:
+            return apply_update(Path(atual), Path(novo), int(pid),
+                                versao)
+        except Exception as exc:  # nunca morrer sem deixar rastro
+            log_update(f"aplicador quebrou: {exc!r}")
+            return 1
+    elif args.help:
         out.append(parser.format_help())
     elif args.version:
         out.append(f"{APP_NAME} {VERSION}")

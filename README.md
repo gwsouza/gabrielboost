@@ -625,3 +625,25 @@ sempre abaixo do texto (quebrando de linha se preciso); e o toggle
 tem uma animação só, com cancelamento da anterior — redesenho,
 refresh ou troca de página/tema assentam a bolinha no estado real,
 nunca no meio.
+
+### Correção v0.5.6 — atualizador sem PowerShell no caminho
+
+No Windows real, atualizar da v0.5.4 para a v0.5.5 fechava o app e
+ele não reabria: o log mostrava download e SHA256 ok, mas nenhuma
+linha do helper — o script `.ps1` nunca executou. A causa: o helper
+era lançado com `DETACHED_PROCESS`, e o Windows PowerShell 5.1 sem
+console nenhum sai antes de ler o `-File` (mesmo com
+`-ExecutionPolicy Bypass`, que já estava lá).
+
+Agora quem aplica a atualização é o próprio executável novo: ele é
+copiado para `updates/GSBoost-updater-<versão>.exe` e roda com
+`--apply-update`, esperando o app antigo encerrar, trocando o
+executável com retries longos (cobre bootloader do PyInstaller,
+Defender e sincronização do OneDrive travando o arquivo) e
+relançando — inclusive em rollback. Cada passo vai para
+`%LOCALAPPDATA%\GSBoost\update.log` (e para o log do Administrador).
+O script PowerShell virou apenas reserva, lançado com
+`CREATE_NO_WINDOW` (console oculto funcional), nunca
+`DETACHED_PROCESS`. Quem está na v0.5.4/v0.5.5 precisa baixar a
+v0.5.6 manualmente uma vez, porque o lançador quebrado está na
+versão antiga; da v0.5.6 em diante o banner atualiza sozinho.

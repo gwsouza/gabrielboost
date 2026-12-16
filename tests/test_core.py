@@ -1378,10 +1378,10 @@ def test_lol_config_com_backup(tmp_path):
 # duas instâncias abertas, ambas na versão velha.
 # ---------------------------------------------------------------------------
 
-def test_version_0_5_5():
+def test_version_0_5_6():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.5"
-    assert is_newer(VERSION, "0.5.4")
+    assert VERSION == "0.5.6"
+    assert is_newer(VERSION, "0.5.5")
 
 
 def test_limpeza_categoria_vazia_e_limpo_sem_checkbox():
@@ -1598,6 +1598,114 @@ def test_update_failure_flag_consumida_uma_vez(tmp_path, monkeypatch):
     gb.update_failure_flag().write_text("falhou assim", encoding="utf-8")
     assert gb.consume_update_failure() == "falhou assim"
     assert gb.consume_update_failure() == ""  # não repete o aviso
+
+
+def test_aplicador_sem_powershell_e_sem_detached_process(tmp_path,
+                                                          monkeypatch):
+    # Bug real v0.5.4→0.5.5: helper .ps1 lançado com DETACHED_PROCESS
+    # nunca executou (PowerShell 5.1 sem console sai antes do -File).
+    # Agora o aplicador é o exe novo com --apply-update.
+    import gabriel_boost as gb
+    monkeypatch.setattr(gb, "app_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(gb, "log_event", lambda *a, **k: None)
+    launched = {}
+    monkeypatch.setattr(gb, "popen_detached",
+                        lambda cmd, cwd=None: launched.update(cmd=cmd))
+    current = tmp_path / "Desktop" / "GSBoost.exe"
+    current.parent.mkdir()
+    current.write_bytes(b"antigo")
+    new = tmp_path / "Desktop" / "GSBoost.exe.new"
+    new.write_bytes(b"novo")
+    updater = gb.launch_update_helper(current, new, "0.5.6", pid=4242)
+    # copiou o exe novo como aplicador e disparou --apply-update
+    assert updater.name == "GSBoost-updater-0.5.6.exe"
+    assert updater.read_bytes() == b"novo"
+    assert launched["cmd"] == [str(updater), "--apply-update",
+                                str(current), str(new), "4242", "0.5.6"]
+    # flags destacadas NUNCA incluem DETACHED_PROCESS (0x8)
+    assert gb.detached_creationflags(True) & 0x00000008 == 0
+    assert gb.detached_creationflags(False) & 0x00000008 == 0
+    assert gb.detached_creationflags(True) & gb.CREATE_BREAKAWAY_FROM_JOB
+
+
+def test_apply_update_troca_e_relanca(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setattr(gb, "app_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(gb, "log_event", lambda *a, **k: None)
+    monkeypatch.setattr(gb, "wait_for_pid_exit", lambda pid: True)
+    relaunched = []
+    monkeypatch.setattr(gb, "relaunch_exe",
+                        lambda exe: relaunched.append(str(exe)) or True)
+    current = tmp_path / "GSBoost.exe"
+    new = tmp_path / "GSBoost.exe.new"
+    current.write_bytes(b"antigo")
+    new.write_bytes(b"novo")
+    assert gb.apply_update(current, new, pid=123, version="0.5.6") == 0
+    assert current.read_bytes() == b"novo"
+    assert relaunched == [str(current)]
+    # cada passo no update.log
+    log = (tmp_path / "update.log").read_text(encoding="utf-8")
+    assert "aplicador iniciado" in log
+    assert "novo executável no lugar" in log
+    assert "swapped=True" in log
+
+
+def test_apply_update_rollback_relanca_anterior_e_avisa(tmp_path,
+                                                         monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setattr(gb, "app_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(gb, "log_event", lambda *a, **k: None)
+    monkeypatch.setattr(gb, "wait_for_pid_exit", lambda pid: True)
+    relaunched = []
+    monkeypatch.setattr(gb, "relaunch_exe",
+                        lambda exe: relaunched.append(str(exe)) or True)
+    current = tmp_path / "GSBoost.exe"
+    current.write_bytes(b"antigo")
+    missing_new = tmp_path / "GSBoost.exe.new"
+    # swap com retries curtos no teste
+    monkeypatch.setattr(gb, "perform_update_swap",
+                        lambda c, n, log=None: False)
+    assert gb.apply_update(current, missing_new, pid=123) == 1
+    assert relaunched == [str(current)]  # relança mesmo em rollback
+    assert gb.consume_update_failure()  # aviso para a próxima abertura
+
+
+def test_move_with_retry_cobre_arquivo_travado(tmp_path):
+    import gabriel_boost as gb
+    src = tmp_path / "a.exe"
+    dst = tmp_path / "b.exe"
+    src.write_bytes(b"x")
+    calls = {"n": 0}
+    real_replace = type(src).replace
+
+    def flaky_replace(self, target):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise PermissionError("travado pelo OneDrive")
+        return real_replace(self, target)
+
+    import pathlib
+    orig = pathlib.Path.replace
+    pathlib.Path.replace = flaky_replace
+    try:
+        assert gb.move_with_retry(src, dst, attempts=5,
+                                  sleep=lambda s: None) is True
+    finally:
+        pathlib.Path.replace = orig
+    assert dst.read_bytes() == b"x"
+    assert calls["n"] == 3
+
+
+def test_wait_for_pid_exit_timeout_e_sucesso():
+    import gabriel_boost as gb
+    states = iter([True, True, False])
+    assert gb.wait_for_pid_exit(
+        1, timeout=10, alive=lambda pid: next(states),
+        sleep=lambda s: None, clock=lambda: 0.0) is True
+    ticks = iter([0.0, 0.0, 5.0, 11.0])
+    assert gb.wait_for_pid_exit(
+        1, timeout=10, alive=lambda pid: True,
+        sleep=lambda s: None, clock=lambda: next(ticks)) is False
 
 
 def test_single_instance_fora_do_windows_libera():
