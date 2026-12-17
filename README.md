@@ -122,7 +122,7 @@ benchmark antes/depois registrado.
 
 ## Novidades da v0.3
 
-- **Layout em guias**: Visão geral · Windows · Registro · Mouse · Jogos ·
+- **Layout em guias**: Visão geral · Windows · Registro · Mouse ·
   Input Lag · Administrador.
 - **Visão geral só informativa**: tipo de conexão atual (cabo/Wi-Fi),
   Hz atual do monitor (com ms por quadro).
@@ -191,7 +191,7 @@ git push origin main --tags
 - **Layout tecnológico**: tema escuro premium, barra lateral de navegação
   com hover/estado ativo, cards arredondados, destaque **vermelho neon sobre preto** e
   cabeçalho com nome, versão e status. As guias viraram páginas na sidebar:
-  Visão geral · Windows · Registro · Mouse · Jogos · Input Lag · Administrador.
+  Visão geral · Windows · Registro · Mouse · Input Lag · Administrador.
 - **Botões liga/desliga (toggles animados)** para cada modificação,
   refletindo o estado real detectado no PC. Ao alternar, o app aplica ou
   reverte **aquele tweak** individualmente, com backup prévio dos valores
@@ -726,3 +726,12 @@ vão para o log (`ERRO_GUI`).
 Botão no canto superior direito da página Inicialização alterna a
 lista entre "ativados primeiro" (alfabético dentro de cada grupo) e
 "ordem alfabética". A escolha fica salva nas preferências.
+
+### v0.5.11 — sem aba Jogos, foco em otimização geral
+
+A página Jogos saiu: perfil League of Legends (dá para fazer pelo
+próprio client) e ajustes por executável escolhido (GPU dedicada /
+tela cheia) foram removidos, junto das referências no checklist,
+Input Lag e modo máxima performance. O GS Boost fica só com
+otimização geral do PC. Entradas antigas no backup continuam
+reversíveis pelo "Reverter tudo".

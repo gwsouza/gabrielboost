@@ -926,8 +926,6 @@ def scan_system() -> dict:
     info["tweaks_estado_atual"] = {
         t.id: {backup_key(v): reg_read(v) for v in t.values} for t in STATIC_TWEAKS
     }
-    jogo = selected_game_exe()
-    info["jogo_exe"] = str(jogo) if jogo else None
     info["monitor_hz"] = monitor_refresh_hz()
     return info
 
@@ -969,67 +967,6 @@ def monitor_refresh_hz() -> int | None:
     except Exception:
         return None
     return None
-
-
-def selected_game_exe() -> Path | None:
-    """Executável de jogo/aplicativo escolhido pelo usuário (página Jogos).
-
-    Guardado em preferencias.json ("jogo_exe"); só vale se o arquivo
-    ainda existir. Sem escolha, os tweaks por aplicativo não aparecem.
-    """
-    raw = str(_load_preferences().get("jogo_exe") or "").strip()
-    if not raw:
-        return None
-    exe = Path(raw)
-    return exe if exe.exists() else None
-
-
-def _clear_game_registry_entries(exe_path: str) -> None:
-    """Remove só os ajustes por aplicativo de um jogo que saiu de cena
-    (GPU dedicada/tela cheia), preservando ajustes vizinhos."""
-    if not IS_WINDOWS or not exe_path:
-        return
-    for rv, tweak_id in (
-            (RegValue("HKCU",
-                      r"Software\Microsoft\DirectX\UserGpuPreferences",
-                      exe_path, None, "SZ"), "gpu_preference_jogo"),
-            (RegValue("HKCU",
-                      r"Software\Microsoft\Windows NT\CurrentVersion"
-                      r"\AppCompatFlags\Layers",
-                      exe_path, None, "SZ"), "fullscreen_opt_off")):
-        current = reg_read(rv)
-        if current is None:
-            continue
-        _compound, value = removed_tweak_value(tweak_id, current)
-        if value != current:
-            reg_write(rv, value)
-
-
-def save_selected_game_exe(path: str) -> str:
-    """Salva (ou limpa, com vazio) o jogo escolhido. Retorna o caminho.
-
-    Ao trocar de jogo, os ajustes do anterior são removidos — senão
-    cada jogo já escolhido acumula entradas no registro para sempre.
-    """
-    previous = str(_load_preferences().get("jogo_exe") or "").strip()
-    cleaned = str(path or "").strip()
-
-    def mutate(data: dict) -> None:
-        if cleaned:
-            data["jogo_exe"] = cleaned
-        else:
-            data.pop("jogo_exe", None)
-
-    update_preferences(mutate)
-    if previous and previous != cleaned:
-        try:
-            _clear_game_registry_entries(previous)
-            log_event("JOGO_TROCADO",
-                      f"ajustes de {previous} removidos; novo: "
-                      f"{cleaned or '(nenhum)'}")
-        except Exception as exc:  # trocar de jogo não pode travar
-            log_event("JOGO_TROCADO_ERRO", repr(exc))
-    return cleaned
 
 
 def nagle_tweak(interface_guids: list[str]) -> Tweak | None:
@@ -1090,40 +1027,9 @@ def network_interface_guids() -> list[str]:
 
 
 def dynamic_tweaks() -> list[Tweak]:
-    """Tweaks dinâmicos: jogo escolhido + Nagle por interface."""
-    tweaks: list[Tweak] = []
+    """Tweaks dinâmicos: Nagle por interface de rede."""
     nagle = nagle_tweak(network_interface_guids())
-    if nagle:
-        tweaks.append(nagle)
-    exe = selected_game_exe()
-    if not exe:
-        return tweaks
-    return tweaks + [
-        Tweak(
-            id="gpu_preference_jogo",
-            title=f"{exe.name} sempre na GPU dedicada (alto desempenho)",
-            description="Define a preferência gráfica do Windows para "
-                        "este jogo/aplicativo usar a GPU dedicada.",
-            evidence="média",
-            default=True,
-            values=(RegValue(
-                "HKCU",
-                r"Software\Microsoft\DirectX\UserGpuPreferences",
-                str(exe), "GpuPreference=2;", "SZ"),),
-        ),
-        Tweak(
-            id="fullscreen_opt_off",
-            title=f"Desativar otimizações de tela cheia ({exe.name})",
-            description="Clássico dos guias de otimização; testes mostram "
-                        "efeito perto de zero. Só com benchmark A/B.",
-            evidence="experimental",
-            default=False,
-            values=(RegValue(
-                "HKCU",
-                r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers",
-                str(exe), "~ DISABLEDXMAXIMIZEDWINDOWEDMODE", "SZ"),),
-        ),
-    ]
+    return [nagle] if nagle else []
 
 
 def all_tweaks() -> list[Tweak]:
@@ -1363,8 +1269,6 @@ TWEAK_CATEGORY = {
     "hags": "Registro",
     "usb_selective_suspend_off": "Registro",
     "network_throttling_off": "Rede",
-    "gpu_preference_jogo": "Jogos",
-    "fullscreen_opt_off": "Jogos",
     "visual_fx_performance": "Windows",
     "transparency_off": "Windows",
     "animations_off": "Windows",
@@ -1388,7 +1292,6 @@ TWEAK_CATEGORY = {
 CHECKLIST_TWEAK_IDS = (
     "game_mode", "game_dvr_off", "mouse_accel_off", "hags",
     "usb_selective_suspend_off", "background_apps_off",
-    "gpu_preference_jogo", "fullscreen_opt_off",
 )
 
 
@@ -1839,14 +1742,13 @@ def input_lag_recommendations(hz: int | None, mouse_speed: Any,
 # Funções da página Input Lag: os MESMOS tweaks das outras páginas
 # (estado único, toggle sincronizado), só reunidos pelo efeito em latência.
 INPUT_LAG_TWEAK_IDS = ("game_dvr_off", "mouse_accel_off",
-                       "fullscreen_opt_off", "usb_selective_suspend_off")
+                       "usb_selective_suspend_off")
 
 # Margem ESTIMADA (ms) que cada otimização pendente pode custar. São valores
 # conservadores de modelo para o gráfico — não são medição. A aceleração do
 # mouse não entra: ela afeta consistência da mira, não latência.
 INPUT_LAG_MARGIN_MS = {
     "game_dvr_off": 0.5,            # gravação em fundo disputando CPU/GPU
-    "fullscreen_opt_off": 0.3,      # caminho de apresentação do Windows
     "usb_selective_suspend_off": 0.2,
     "power_plan": 0.3,              # CPU em economia de energia
 }
@@ -1856,8 +1758,6 @@ INPUT_LAG_EFFECTS = {
                     "menos fila e menos stutter no quadro.",
     "mouse_accel_off": "Mira 1:1 e previsível. Não muda a latência em ms, "
                        "mas tira a sensação de atraso na mira.",
-    "fullscreen_opt_off": "Apresentação direta do jogo, sem a camada extra "
-                          "do Windows. Efeito pequeno: teste A/B.",
     "usb_selective_suspend_off": "Mouse/teclado USB nunca dormem por "
                                  "economia de energia. Experimental, "
                                  "exige admin e reinício.",
@@ -1868,7 +1768,6 @@ INPUT_LAG_EFFECTS = {
 INPUT_LAG_ITEM_TITLES = {
     "game_dvr_off": "Game DVR (gravação em fundo) desligado",
     "mouse_accel_off": "Aceleração do mouse desligada",
-    "fullscreen_opt_off": "Otimizações de tela cheia do jogo desativadas",
     "usb_selective_suspend_off": "Suspensão seletiva de USB desligada",
     "power_plan": "Plano de energia: Desempenho Máximo",
 }
@@ -4190,109 +4089,6 @@ def format_cleanup_scan(scan: list[dict]) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------------------
-# Perfil League of Legends: só arquivos de configuração oficiais do jogo
-# (com backup .bak; sem tocar em processo, sem overlay)
-# ---------------------------------------------------------------------------
-
-LOL_CANDIDATE_DIRS = (
-    r"C:\Riot Games\League of Legends",
-    r"D:\Riot Games\League of Legends",
-    r"C:\Program Files\Riot Games\League of Legends",
-)
-
-# id -> (arquivo, chave, valor ligado, valor desligado, título, descrição)
-LOL_SETTINGS = {
-    "lol_low_spec": ("LeagueClientSettings.yaml", "LowSpecMode",
-                     "true", "false",
-                     "Modo de baixo desempenho do cliente",
-                     "Cliente mais leve (LowSpecMode), libera CPU/RAM "
-                     "para a partida."),
-    "lol_close_client": ("LeagueClientSettings.yaml",
-                         "CloseClientDuringGame", "true", "false",
-                         "Fechar o cliente durante a partida",
-                         "O cliente fecha ao entrar no jogo e reabre "
-                         "depois (menos uso em fundo)."),
-    "lol_vsync_off": ("game.cfg", "WaitForVSync", "0", "1",
-                      "V-Sync desligado no jogo",
-                      "Menos latência de entrada; pode aparecer "
-                      "tearing em alguns monitores."),
-    "lol_shadows_low": ("game.cfg", "ShadowQuality", "0", "2",
-                        "Sombras no mínimo",
-                        "Sombras são das opções que mais pesam em "
-                        "PC fraco."),
-}
-
-
-def detect_lol_install(candidates: Any = None) -> Path | None:
-    """Pasta do League of Legends se existir (Config/game.cfg)."""
-    for raw in (candidates or LOL_CANDIDATE_DIRS):
-        path = Path(raw)
-        if (path / "Config" / "game.cfg").exists() or \
-                (path / "LeagueClient.exe").exists():
-            return path
-    return None
-
-
-def parse_config_value(text: str, key: str) -> str | None:
-    """Valor de `chave=valor` (game.cfg) ou `chave: valor` (yaml)."""
-    match = re.search(rf"(?im)^\s*{re.escape(key)}\s*[=:]\s*(\S+)\s*$",
-                      text or "")
-    return match.group(1) if match else None
-
-
-def set_config_value(text: str, key: str, value: str) -> str | None:
-    """Substitui o valor da chave preservando o formato; None se ausente."""
-    pattern = re.compile(rf"(?im)^(\s*{re.escape(key)}\s*[=:]\s*)\S+(\s*)$")
-    if not pattern.search(text or ""):
-        return None
-    # todas as ocorrências: chave duplicada no arquivo não deixa
-    # um valor velho valendo por trás do toggle
-    return pattern.sub(rf"\g<1>{value}\g<2>", text)
-
-
-def lol_setting_state(install: Path | None, setting_id: str) -> bool | None:
-    """Estado de um ajuste do LoL; None = chave/arquivo não reconhecido."""
-    if install is None or setting_id not in LOL_SETTINGS:
-        return None
-    filename, key, on_value, _off, _t, _d = LOL_SETTINGS[setting_id]
-    config = install / "Config" / filename
-    try:
-        current = parse_config_value(config.read_bytes().decode(
-            "utf-8", errors="surrogateescape"), key)
-    except OSError:
-        return None
-    if current is None:
-        return None
-    return current.lower() == on_value.lower()
-
-
-def set_lol_setting(install: Path, setting_id: str, enabled: bool) -> str:
-    """Edita a config oficial do LoL com backup .bak (uma vez)."""
-    filename, key, on_value, off_value, title, _d = LOL_SETTINGS[setting_id]
-    config = install / "Config" / filename
-    try:
-        # surrogateescape: bytes fora do UTF-8 voltam intactos —
-        # editar a config repetidas vezes não corrompe o arquivo
-        text = config.read_bytes().decode("utf-8",
-                                          errors="surrogateescape")
-    except OSError as exc:
-        return f"Não consegui ler {config}: {exc}"
-    updated = set_config_value(text, key, on_value if enabled else off_value)
-    if updated is None:
-        return (f"Chave {key} não encontrada em {filename} — formato não "
-                "reconhecido, nada foi editado.")
-    backup = config.with_suffix(config.suffix + ".bak")
-    if not backup.exists():
-        backup.write_bytes(text.encode("utf-8",
-                                       errors="surrogateescape"))
-    config.write_bytes(updated.encode("utf-8",
-                                      errors="surrogateescape"))
-    log_event("LOL_ON" if enabled else "LOL_OFF", f"{setting_id} ({key})")
-    return (f"{'Ligado' if enabled else 'Desligado'}: {title}. "
-            f"Backup em {backup.name}; vale na próxima abertura do cliente.")
-
-
 def set_tweak(tweak_id: str, enabled: bool) -> list[str]:
     """Liga/desliga UMA modificação, com backup prévio e log no Administrador."""
     tweak = next((t for t in all_tweaks() if t.id == tweak_id), None)
@@ -4369,8 +4165,6 @@ MAX_PERFORMANCE_TWEAK_IDS = (
     "game_mode",                    # Game Mode ligado
     "game_dvr_off",                 # gravação em fundo desligada
     "mouse_accel_off",              # aceleração do mouse desligada
-    "gpu_preference_jogo",          # jogo escolhido na GPU dedicada
-    "fullscreen_opt_off",           # otimizações de tela cheia off (idem)
     "usb_selective_suspend_off",    # USB sem suspensão seletiva (admin)
 )
 # + plano de energia Desempenho Máximo ("power_plan"), tratado à parte.
@@ -5038,7 +4832,7 @@ def license_label(status: dict) -> str:
 def visible_pages(status: dict) -> list[str]:
     """Páginas da sidebar: Administrador só para key admin."""
     pages = ["Visão geral", "Benchmark", "Windows", "Inicialização",
-             "Limpeza", "Registro", "Mouse", "Jogos",
+             "Limpeza", "Registro", "Mouse",
              "Rede", "BIOS", "Input Lag"]
     if status.get("ativa") and status.get("tipo") == "admin":
         pages.append("Administrador")
@@ -5122,9 +4916,8 @@ def wheel_route(modal_open: bool, over_inner: bool, in_content: bool,
 
 
 def prune_dead_toggles(toggles: dict) -> dict:
-    """Remove toggles cujo canvas já foi destruído (rebuild da página
-    Jogos ao trocar de jogo): sincronizar um canvas morto quebrava
-    o clique e a lista só crescia."""
+    """Remove toggles cujo canvas já foi destruído (rebuild de página):
+    sincronizar um canvas morto quebrava o clique e a lista só crescia."""
     for tweak_id in list(toggles):
         alive = []
         for instance in toggles[tweak_id]:
@@ -5832,17 +5625,6 @@ def _draw_nav_icon(canvas, name: str, cx: int, cy: int, color: str) -> None:
                            outline=color, width=w)
         canvas.create_line(cx, cy - 8, cx, cy - 2, fill=color, width=w,
                            capstyle="round")
-    elif name == "Jogos":  # mira
-        canvas.create_oval(cx - 6, cy - 6, cx + 6, cy + 6,
-                           outline=color, width=w)
-        for x1, y1, x2, y2 in ((cx, cy - 9, cx, cy - 4),
-                               (cx, cy + 4, cx, cy + 9),
-                               (cx - 9, cy, cx - 4, cy),
-                               (cx + 4, cy, cx + 9, cy)):
-            canvas.create_line(x1, y1, x2, y2, fill=color, width=w,
-                               capstyle="round")
-        canvas.create_oval(cx - 1.5, cy - 1.5, cx + 1.5, cy + 1.5,
-                           fill=color, outline="")
     elif name == "Rede":  # wifi
         for r in (9, 6, 3):
             canvas.create_arc(cx - r, cy - r + 4, cx + r, cy + r + 4,
@@ -9133,95 +8915,6 @@ def _launch_gui_once(theme_name: str) -> str | None:
         "DPI/sensibilidade é preferência pessoal — o app não mexe nisso.")
     page_actions(pages["Mouse"], ids_mouse, "mouse")
 
-    # ---- Jogos: tweaks por aplicativo (genérico, qualquer jogo) ----
-    scrollable_page("Jogos")
-
-    def build_jogos() -> None:
-        frame = pages["Jogos"]
-        for child in frame.winfo_children():
-            child.destroy()
-        tk.Label(frame, text="Jogos", font=("Segoe UI", 16, "bold"),
-                 fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
-        tk.Label(frame, text="Otimizações por jogo/aplicativo: escolha o "
-                             "executável (.exe) e os ajustes abaixo valem "
-                             "para ele. No jogo, Reflex/low latency "
-                             "ligado e V-Sync desligado costumam ajudar.",
-                 font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
-                 justify="left").pack(anchor="w", padx=6, pady=(0, 6))
-        exe = selected_game_exe()
-        tk.Label(frame, text=(f"Jogo escolhido: {exe}" if exe else
-                              "Nenhum jogo escolhido ainda — clique em "
-                              "'Escolher jogo (.exe)' para liberar os "
-                              "ajustes por aplicativo."),
-                 font=("Segoe UI", 10, "bold" if exe else "normal"),
-                 fg=FG if exe else MUTED, bg=BG, wraplength=660,
-                 justify="left").pack(anchor="w", padx=10, pady=4)
-        ids = []
-        for tweak in all_tweaks():
-            if TWEAK_CATEGORY.get(tweak.id) == "Jogos":
-                ids.append(tweak.id)
-                tweak_card(frame, tweak, "jogos")
-
-        def choose_game() -> None:
-            from tkinter import filedialog
-            path = filedialog.askopenfilename(
-                title="Escolher jogo/aplicativo (.exe)",
-                filetypes=[("Executável", "*.exe"), ("Todos", "*.*")])
-            if not path:
-                return
-            save_selected_game_exe(path)
-            log_event("JOGO_ESCOLHIDO", path)
-            build_jogos()
-            page_message("jogos", f"Jogo escolhido: {path}. Os ajustes "
-                                  "abaixo já valem para ele.")
-            refresh_admin_log()
-
-        def jogos_cleanup() -> None:
-            text = cleanup_temp(dry_run=True)
-            log_event("LIMPEZA_PREVIA", text)
-            page_message("jogos", text.splitlines()[0] +
-                         " Detalhes no log do Administrador.")
-            refresh_admin_log()
-
-        def jogos_extra(bar) -> None:
-            btn(bar, "Escolher jogo (.exe)", choose_game, primary=True)
-            btn(bar, "Limpeza de temporários (prévia)", jogos_cleanup)
-
-        # perfil League of Legends: só configs oficiais, com backup
-        tk.Label(frame, text="League of Legends",
-                 font=("Segoe UI", 12, "bold"), fg=FG, bg=BG).pack(
-                     anchor="w", padx=6, pady=(14, 2))
-        install = detect_lol_install()
-        if install is None:
-            tk.Label(frame, text="Instalação não detectada nas pastas "
-                                 "padrão (Riot Games). Se o jogo estiver "
-                                 "em outro disco, estes ajustes ficam "
-                                 "indisponíveis por enquanto.",
-                     font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=900,
-                     justify="left").pack(anchor="w", padx=6, pady=(0, 6))
-        else:
-            tk.Label(frame, text=f"Detectado em {install}. Ajustes nos "
-                                 "arquivos de configuração oficiais do "
-                                 "jogo, com backup .bak — sem tocar no "
-                                 "processo e sem overlay.",
-                     font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=900,
-                     justify="left").pack(anchor="w", padx=6, pady=(0, 6))
-            for setting_id, (_f, _k, _on, _off, title, desc) in \
-                    LOL_SETTINGS.items():
-                state = lol_setting_state(install, setting_id)
-                chips = [("config oficial", "ok")]
-                if state is None:
-                    chips.append(("? chave não encontrada", "warn"))
-                switch_card(
-                    frame, title, desc, chips, state,
-                    lambda enabled, sid=setting_id, inst=install:
-                        set_lol_setting(inst, sid, enabled),
-                    "jogos")
-
-        page_actions(frame, ids, "jogos", extra=jogos_extra)
-
-    build_jogos()
-
     # ---- Rede: diagnóstico, ping/jitter/perda, MTU + tweak de rede ----
     frame = scrollable_page("Rede")
     tk.Label(frame, text="Rede", font=("Segoe UI", 16, "bold"),
@@ -9753,10 +9446,6 @@ def _launch_gui_once(theme_name: str) -> str | None:
     for tweak_id in INPUT_LAG_TWEAK_IDS:
         tweak = tweaks_by_id.get(tweak_id)
         if tweak is None:
-            tk.Label(frame, text="✗  Otimizações de tela cheia: escolha "
-                                 "um jogo na página Jogos.",
-                     font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(
-                         anchor="w", padx=10, pady=4)
             continue
         tweak_card(frame, tweak, "lag",
                    description=INPUT_LAG_EFFECTS[tweak_id])

@@ -155,7 +155,7 @@ def test_classify_connection_cabo():
 def test_todas_categorias_conhecidas():
     from gabriel_boost import STATIC_TWEAKS, TWEAK_CATEGORY
     for tweak in STATIC_TWEAKS:
-        assert TWEAK_CATEGORY[tweak.id] in {"Windows", "Registro", "Mouse", "Jogos", "Rede"}
+        assert TWEAK_CATEGORY[tweak.id] in {"Windows", "Registro", "Mouse", "Rede"}
 
 
 def test_is_newer():
@@ -641,7 +641,6 @@ def test_relatorio_input_lag_limpo():
     assert "Estimativa atual" in texto and "LDAT" in texto
     assert "✓  Game DVR" in texto
     assert "✗  Aceleração do mouse" in texto
-    assert "?  Otimizações de tela cheia" in texto
     assert texto.count("•") <= 3  # no máximo 3 recomendações
     assert "Reflex" in texto
     # relatório curto, sem JSON/textão técnico
@@ -652,12 +651,10 @@ def test_relatorio_input_lag_limpo():
 def test_input_lag_funcoes_sao_tweaks_existentes():
     import gabriel_boost as gb
     ids = {t.id for t in gb.STATIC_TWEAKS}
-    # dinâmico (fullscreen) depende do jogo escolhido; os demais já existem
     assert {"game_dvr_off", "mouse_accel_off",
             "usb_selective_suspend_off"} <= ids
     assert set(gb.INPUT_LAG_TWEAK_IDS) == {
-        "game_dvr_off", "mouse_accel_off", "fullscreen_opt_off",
-        "usb_selective_suspend_off"}
+        "game_dvr_off", "mouse_accel_off", "usb_selective_suspend_off"}
     # categorias originais preservadas (toggle sincronizado entre páginas)
     assert gb.TWEAK_CATEGORY["game_dvr_off"] == "Windows"
     assert gb.TWEAK_CATEGORY["mouse_accel_off"] == "Mouse"
@@ -669,7 +666,6 @@ def test_perfil_maxima_performance_composicao():
     import gabriel_boost as gb
     assert set(gb.MAX_PERFORMANCE_TWEAK_IDS) == {
         "game_mode", "game_dvr_off", "mouse_accel_off",
-        "gpu_preference_jogo", "fullscreen_opt_off",
         "usb_selective_suspend_off"}
     # experimentais/placebo de registro NÃO entram no automático
     assert "hags" not in gb.MAX_PERFORMANCE_TWEAK_IDS
@@ -682,9 +678,7 @@ def test_perfil_maxima_performance_composicao():
     assert plan["ja_ativos"] == ["game_mode"]
     assert "game_dvr_off" in plan["aplicar"]
     assert "power_plan" in plan["aplicar"]  # Desempenho Máximo sempre
-    # nenhum jogo escolhido: itens dele ficam indisponíveis, sem travar
-    assert set(plan["indisponiveis"]) == {"gpu_preference_jogo",
-                                          "fullscreen_opt_off"}
+    assert plan["indisponiveis"] == []
 
 
 def test_perfil_reaplicado_a_cada_abertura(tmp_path, monkeypatch):
@@ -708,7 +702,7 @@ def test_perfil_reaplicado_a_cada_abertura(tmp_path, monkeypatch):
             tweak_applier=fake_tweak, power_applier=fake_power)
 
     primeira = abrir()
-    assert primeira["ativo"] and len(primeira["aplicados"]) == 7
+    assert primeira["ativo"] and len(primeira["aplicados"]) == 5
     assert "ATIVO" in primeira["mensagem"]
     # segunda abertura sem mudança: nada reaplicado (idempotente)
     assert abrir()["aplicados"] == []
@@ -1079,39 +1073,6 @@ def test_mtu_stream_emite_cada_tamanho_e_cancela():
     assert result["ok"] is False and result["cancelado"] is True
 
 
-def test_jogo_escolhido_tweaks_dinamicos(tmp_path, monkeypatch):
-    import gabriel_boost as gb
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    # isolamento: no Windows real, dynamic_tweaks() também inclui o
-    # Nagle das interfaces da máquina — aqui controlamos as GUIDs para
-    # o teste não depender do ambiente (foi a falha do CI na v0.5.2)
-    monkeypatch.setattr(gb, "network_interface_guids", lambda: [])
-    # sem jogo escolhido: nenhum tweak por aplicativo
-    assert gb.selected_game_exe() is None
-    assert gb.dynamic_tweaks() == []
-    exe = tmp_path / "MeuJogo.exe"
-    exe.write_bytes(b"MZ")
-    gb.save_selected_game_exe(str(exe))
-    assert gb.selected_game_exe() == exe
-    tweaks = {t.id: t for t in gb.dynamic_tweaks()}
-    assert set(tweaks) == {"gpu_preference_jogo", "fullscreen_opt_off"}
-    assert "MeuJogo.exe" in tweaks["gpu_preference_jogo"].title
-    assert gb.TWEAK_CATEGORY["gpu_preference_jogo"] == "Jogos"
-    assert gb.TWEAK_CATEGORY["fullscreen_opt_off"] == "Jogos"
-    # arquivo apagado: volta a nao ter jogo (sem travar)
-    exe.unlink()
-    assert gb.selected_game_exe() is None
-    assert gb.dynamic_tweaks() == []
-    # pagina Jogos existe; nenhuma pagina especifica de jogo
-    pages = gb.visible_pages({"ativa": True, "tipo": "admin"})
-    assert "Jogos" in pages
-    # com interfaces de rede (Windows real), o Nagle entra nos dinâmicos
-    # mesmo sem jogo escolhido — comportamento esperado, não bug
-    monkeypatch.setattr(gb, "network_interface_guids",
-                        lambda: ["{AAAA-1111}"])
-    assert [t.id for t in gb.dynamic_tweaks()] == ["nagle_off"]
-
-
 def test_reinicializacao_pendente_acumula_e_limpa_apos_boot(
         tmp_path, monkeypatch):
     import gabriel_boost as gb
@@ -1446,37 +1407,6 @@ def test_limpeza_selecao_checkbox():
     assert cleanup_selection_totals(scan, set()) == {
         "categorias": 0, "arquivos": 0, "mb": 0.0}
 
-
-def test_lol_config_com_backup(tmp_path):
-    from gabriel_boost import (detect_lol_install, lol_setting_state,
-                               set_lol_setting)
-    config = tmp_path / "Config"
-    config.mkdir()
-    (config / "game.cfg").write_text("[General]\nWaitForVSync=1\n"
-                                     "ShadowQuality=2\n", encoding="utf-8")
-    (config / "LeagueClientSettings.yaml").write_text(
-        "install:\n  LowSpecMode: false\n", encoding="utf-8")
-    assert detect_lol_install([str(tmp_path)]) == tmp_path
-    assert lol_setting_state(tmp_path, "lol_vsync_off") is False
-    assert lol_setting_state(tmp_path, "lol_low_spec") is False
-    # chave ausente = "?" e não edita
-    assert lol_setting_state(tmp_path, "lol_close_client") is None
-    assert "não encontrada" in set_lol_setting(tmp_path,
-                                               "lol_close_client", True)
-    msg = set_lol_setting(tmp_path, "lol_vsync_off", True)
-    assert "Backup" in msg
-    assert "WaitForVSync=0" in (config / "game.cfg").read_text(
-        encoding="utf-8")
-    assert (config / "game.cfg.bak").exists()
-    assert lol_setting_state(tmp_path, "lol_vsync_off") is True
-
-
-# ---------------------------------------------------------------------------
-# v0.5.4 — atualizador robusto + banner de update na tela inicial
-# Bug real (0.5.1 -> 0.5.3): o .bat antigo esperava 2s, copiava por
-# cima do exe em uso (falha silenciosa) e relançava o exe antigo:
-# duas instâncias abertas, ambas na versão velha.
-# ---------------------------------------------------------------------------
 
 def test_version_0_5_11():
     from gabriel_boost import VERSION, is_newer
@@ -2187,24 +2117,6 @@ def test_dns_automatico_limpa_backup_anterior(tmp_path, monkeypatch):
          "-ServerAddresses '8.8.8.8'")
 
 
-def test_trocar_de_jogo_limpa_ajustes_do_anterior(tmp_path, monkeypatch):
-    import gabriel_boost as gb
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    store = {}
-    _fake_reg(monkeypatch, gb, store)
-    antigo, novo = r"C:\Jogos\Antigo.exe", r"C:\Jogos\Novo.exe"
-    gpu_key = ("HKCU\\Software\\Microsoft\\DirectX\\UserGpuPreferences\\"
-               + antigo)
-    layers_key = ("HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion"
-                  "\\AppCompatFlags\\Layers\\" + antigo)
-    store[gpu_key] = "GpuPreference=2;AutoHDREnable=1;"
-    store[layers_key] = "~ RUNASADMIN DISABLEDXMAXIMIZEDWINDOWEDMODE"
-    gb.save_selected_game_exe(antigo)
-    gb.save_selected_game_exe(novo)
-    assert store[gpu_key] == "AutoHDREnable=1;"
-    assert store[layers_key] == "~ RUNASADMIN"
-
-
 def test_nagle_sem_guid_repetido():
     import gabriel_boost as gb
     tweak = gb.nagle_tweak(["{AAAA}", "{AAAA}", "{BBBB}"])
@@ -2232,19 +2144,6 @@ def test_limpeza_sem_duplicar_nem_seguir_link(tmp_path):
                 "min_age_hours": 24}
     files, _skipped = gb._category_files(category, agora)
     assert files == [velho]  # duplicado conta 1x, link fica fora
-
-
-def test_lol_preserva_bytes_e_chave_duplicada(tmp_path):
-    import gabriel_boost as gb
-    config = tmp_path / "Config"
-    config.mkdir()
-    (config / "game.cfg").write_bytes(
-        b"[General]\nWaitForVSync=1\nNome=Jos\xe9\nWaitForVSync=1\n")
-    gb.set_lol_setting(tmp_path, "lol_vsync_off", True)
-    data = (config / "game.cfg").read_bytes()
-    assert b"Jos\xe9" in data
-    assert data.count(b"WaitForVSync=0") == 2
-    assert b"WaitForVSync=1" not in data
 
 
 def test_mesma_key_nao_renova_validade(tmp_path, monkeypatch):
