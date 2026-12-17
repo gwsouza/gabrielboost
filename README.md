@@ -789,3 +789,5 @@ versão do manifesto validada por formato.
 
 Checagem silenciosa a cada 15 minutos (manifesto no GitHub, sem
 servidor próprio): publicou release nova, o banner surge sozinho.
+Splash removida: travava intermitente no Windows real mesmo com
+watchdog; o app abre direto na janela principal.

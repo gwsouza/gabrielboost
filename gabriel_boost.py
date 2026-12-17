@@ -7224,13 +7224,9 @@ def launch_gui() -> None:
             if kind == "theme":
                 continue
             # ativou: cai para a splash e abre a principal
-        if not preserved:
-            log_event("ABERTURA", "splash")
-            if not _splash_window(theme):
-                _clear_image_refs()
-                return
-            _clear_image_refs()
-            log_event("ABERTURA", "splash concluida, abrindo principal")
+        # sem splash: ela travava intermitente no Windows real
+        # (0.5.8/0.5.9/0.5.12) mesmo com watchdog — abertura direta
+        log_event("ABERTURA", "abrindo principal (sem splash)")
         restart_theme, preserved = _launch_gui_once(theme, preserved)
         _clear_image_refs()
         if not restart_theme:
