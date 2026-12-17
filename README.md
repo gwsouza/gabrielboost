@@ -657,3 +657,36 @@ lista de planos acumulava dezenas de cópias iguais. Agora o app lê
 (o ativo, se houver), apaga as cópias duplicadas inativas criadas
 pelas versões antigas e só duplica o modelo do Windows se não
 existir nenhum plano. A quantidade removida aparece no log.
+
+### Auditoria v0.5.7 — acumulação e duplicação (mesma família do plano)
+
+Revisão de todas as opções procurando o padrão do bug do plano de
+energia (aplicar várias vezes acumulando lixo). Correções:
+
+- **Logs com teto**: `admin.log`/`update.log` param em ~512 KB
+  (fica a metade mais nova); a leitura do log lê só o rabo.
+- **Valores compostos de registro** (VRR, GPU do jogo, tela cheia,
+  Shift 5x): ligar/desligar mexe só no ajuste do GS Boost,
+  preservando os vizinhos (ex.: `AutoHDREnable`, `RUNASADMIN`,
+  outros bits de acessibilidade). "Alto desempenho" não conta mais
+  como Desempenho Máximo ativo.
+- **Backup fiel**: aplicar o que já está aplicado não registra o
+  estado aplicado como "original"; reverter cobre entradas
+  dinâmicas antigas (jogo/interface que sumiram), o DNS anterior e
+  o StartupApproved binário real; plano original que não existe
+  mais cai no Equilibrado com aviso; entrada revertida/desligada
+  sai do backup (reaplicar registra o original fresco).
+- **Trocar de jogo** remove os ajustes do jogo anterior; Nagle sem
+  GUID repetido; DNS automático limpa o backup do DNS antigo.
+- **Limpeza**: caminho sobreposto conta uma vez e link/junction
+  dentro do cache não é seguido.
+- **LoL**: config editada preservando bytes fora do UTF-8 e todas
+  as ocorrências da chave.
+- **Licença**: reativar a mesma key não renova a validade; excluir
+  do histórico remove um item só.
+- **Atualizador**: aplicadores/downloads de versões antigas em
+  `updates/` são podados (não acumula ~11 MB por versão).
+- **Interface**: toggles de página reconstruída (Jogos) e caixas de
+  rolagem de diálogo são podados; imagens da janela anterior são
+  liberadas na troca de tema; cliques repetidos não disparam
+  threads duplicadas (home, startup, BIOS, DNS, update, ativação).

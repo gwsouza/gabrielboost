@@ -1980,3 +1980,301 @@ def test_toggle_animacao_sempre_termina_no_estado_final():
     # redesenho com animação saudável rumo ao estado real: mantém
     assert toggle_redraw_position(0.5, True, 1.0) == 0.5
     assert toggle_redraw_position(0.5, False, 0.0) == 0.5
+
+
+# ---------------------------------------------------------------------------
+# Auditoria v0.5.7 — bugs de acumulação/duplicação parecidos com o do
+# plano de energia (aplicar várias vezes não pode acumular lixo)
+# ---------------------------------------------------------------------------
+
+def test_log_com_teto_e_leitura_do_rabo(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    log = tmp_path / "admin.log"
+    for i in range(200):
+        gb._append_log_capped(log, f"linha {i} " + "x" * 40 + "\n",
+                              max_bytes=1000)
+    assert log.stat().st_size <= 1000
+    text = log.read_text(encoding="utf-8")
+    assert "linha 199" in text and "linha 0 " not in text
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    gb.log_file().write_text("velha\n" * 5000 + "ultima\n",
+                             encoding="utf-8")
+    assert gb.read_admin_log(max_lines=1) == "ultima"
+
+
+def test_valores_compostos_preservam_vizinhos():
+    import gabriel_boost as gb
+    atual = "GpuPreference=1;AutoHDREnable=1;GpuPreference=0;"
+    assert gb.merge_semicolon_setting(atual, "GpuPreference", "2") == \
+        "GpuPreference=2;AutoHDREnable=1;"
+    assert gb.remove_semicolon_setting(atual, "GpuPreference") == \
+        "AutoHDREnable=1;"
+    assert gb.remove_semicolon_setting("VRROptimizeEnable=1;",
+                                       "VRROptimizeEnable") is None
+    layers = "~ RUNASADMIN"
+    merged = gb.merge_layers_flag(layers, gb.FULLSCREEN_FLAG)
+    assert merged == "~ RUNASADMIN DISABLEDXMAXIMIZEDWINDOWEDMODE"
+    assert gb.merge_layers_flag(merged, gb.FULLSCREEN_FLAG) == merged
+    assert gb.remove_layers_flag(merged, gb.FULLSCREEN_FLAG) == \
+        "~ RUNASADMIN"
+    assert gb.remove_layers_flag("~ DISABLEDXMAXIMIZEDWINDOWEDMODE",
+                                 gb.FULLSCREEN_FLAG) is None
+    # sticky: limpa só o bit do atalho, preserva os outros
+    rv = gb.RegValue("HKCU", r"Control Panel\Accessibility\StickyKeys",
+                     "Flags", "506", "SZ")
+    assert gb.effective_tweak_value(
+        "sticky_filter_keys_off", rv, str(510 | 0x20)) == str(506 | 0x20)
+
+
+def test_alto_desempenho_nao_e_desempenho_maximo():
+    import gabriel_boost as gb
+    assert not gb.is_ultimate_performance_output(
+        "GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c (Alto desempenho)")
+    assert gb.is_ultimate_performance_output(
+        "GUID: aaaa (Desempenho Máximo)")
+
+
+def _fake_reg(monkeypatch, gb, store):
+    monkeypatch.setattr(gb, "IS_WINDOWS", True)
+    monkeypatch.setattr(gb, "log_event", lambda *a, **k: None)
+    monkeypatch.setattr(
+        gb, "reg_read",
+        lambda rv: store.get(gb.backup_key(rv)))
+    monkeypatch.setattr(
+        gb, "reg_write",
+        lambda rv, value: store.__setitem__(gb.backup_key(rv), value))
+
+
+def test_apply_ja_aplicado_nao_grava_nem_registra_original(
+        tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    tweak = next(t for t in gb.STATIC_TWEAKS if t.id == "vrr_on")
+    store = {gb.backup_key(tweak.values[0]):
+             "AutoHDREnable=1;VRROptimizeEnable=1;"}
+    _fake_reg(monkeypatch, gb, store)
+    monkeypatch.setattr(gb, "all_tweaks", lambda: [tweak])
+    lines = gb.apply_tweaks({"vrr_on"}, include_power_plan=False)
+    assert lines == []  # nada mudou, nada gravado
+    assert gb.load_backup() == {}
+    # desligar remove só o VRR, preserva o vizinho
+    gb.set_tweak("vrr_on", False)
+    assert store[gb.backup_key(tweak.values[0])] == "AutoHDREnable=1;"
+
+
+def test_restore_cobre_dinamico_dns_startup_e_plano_sumido(
+        tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    store, commands = {}, []
+    _fake_reg(monkeypatch, gb, store)
+    monkeypatch.setattr(gb, "all_tweaks", lambda: [])
+
+    def fake_run(cmd, timeout=30):
+        commands.append(cmd)
+        if cmd == ["powercfg", "/list"]:
+            return ("GUID do Esquema de Energia: "
+                    "381b4222-f694-41f0-9685-ff5bb260df2e  (Equilibrado) *")
+        return ""
+
+    monkeypatch.setattr(gb, "run", fake_run)
+    aprovado = bytes([3, 0, 0, 0]) + (123456789).to_bytes(8, "little")
+    gb.save_backup({
+        "criado_em": "2026-12-17 00:00:00",
+        # jogo antigo que não está mais nos tweaks dinâmicos
+        r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences\C:\Old.exe":
+            None,
+        "dns_anterior": {"Ethernet": ["192.168.0.1"], "Wi-Fi": []},
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer"
+        r"\StartupApproved\Run\AppX":
+            gb.encode_backup_value(aprovado),
+        "power_scheme_guid": "aaaaaaaa-1111-2222-3333-444444444444",
+    })
+    lines = gb.restore_all()
+    assert any("não existe mais" in line for line in lines)
+    assert ["powercfg", "/setactive", gb.BALANCED_GUID] in commands
+    assert store[r"HKCU\Software\Microsoft\Windows\CurrentVersion"
+                 r"\Explorer\StartupApproved\Run\AppX"] == aprovado
+    ps = [c[-1] for c in commands if c[0] == "powershell"]
+    assert any("-ServerAddresses '192.168.0.1'" in c for c in ps)
+    assert any("-ResetServerAddresses" in c for c in ps)
+    # revertido sai do backup (só sobra o criado_em)
+    assert set(gb.load_backup()) == {"criado_em"}
+
+
+def test_startup_backup_guarda_bytes_reais(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    aprovado = bytes([3, 0, 0, 0]) + (999).to_bytes(8, "little")
+    store = {}
+    _fake_reg(monkeypatch, gb, store)
+    monkeypatch.setattr(gb, "reg_read", lambda rv: aprovado)
+    escritos = {}
+
+    class FakeWinreg:
+        REG_BINARY = 3
+
+        @staticmethod
+        def CreateKey(hive, path):
+            import contextlib
+            return contextlib.nullcontext(object())
+
+        @staticmethod
+        def SetValueEx(key, name, reserved, reg_type, value):
+            escritos[name] = value
+
+    monkeypatch.setattr(gb, "winreg", FakeWinreg)
+    entry = {"nome": "AppX", "origem": "HKCU Run", "hive": "HKCU",
+             "approved_path": r"Software\Microsoft\Windows"
+                              r"\CurrentVersion\Explorer"
+                              r"\StartupApproved\Run"}
+    gb.set_startup_enabled(entry, True)
+    backup = gb.load_backup()
+    (valor,) = [v for k, v in backup.items() if k != "criado_em"]
+    assert gb.decode_backup_value(valor) == aprovado
+    assert escritos["AppX"][0] == 2
+
+
+def test_dns_automatico_limpa_backup_anterior(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(gb, "IS_WINDOWS", True)
+    monkeypatch.setattr(gb, "log_event", lambda *a, **k: None)
+    monkeypatch.setattr(gb, "dns_status",
+                        lambda: {"Ethernet": ["1.1.1.1"]})
+    monkeypatch.setattr(gb, "run", lambda cmd, timeout=30: "")
+    gb.save_backup({"dns_anterior": {"Ethernet": ["192.168.0.1"]}})
+    gb.set_dns("Ethernet", "automatico")
+    assert "dns_anterior" not in gb.load_backup()
+    assert gb.build_dns_restore_command("Eth'ernet", ["8.8.8.8"]) == \
+        ("Set-DnsClientServerAddress -InterfaceAlias 'Eth''ernet' "
+         "-ServerAddresses '8.8.8.8'")
+
+
+def test_trocar_de_jogo_limpa_ajustes_do_anterior(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    store = {}
+    _fake_reg(monkeypatch, gb, store)
+    antigo, novo = r"C:\Jogos\Antigo.exe", r"C:\Jogos\Novo.exe"
+    gpu_key = ("HKCU\\Software\\Microsoft\\DirectX\\UserGpuPreferences\\"
+               + antigo)
+    layers_key = ("HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion"
+                  "\\AppCompatFlags\\Layers\\" + antigo)
+    store[gpu_key] = "GpuPreference=2;AutoHDREnable=1;"
+    store[layers_key] = "~ RUNASADMIN DISABLEDXMAXIMIZEDWINDOWEDMODE"
+    gb.save_selected_game_exe(antigo)
+    gb.save_selected_game_exe(novo)
+    assert store[gpu_key] == "AutoHDREnable=1;"
+    assert store[layers_key] == "~ RUNASADMIN"
+
+
+def test_nagle_sem_guid_repetido():
+    import gabriel_boost as gb
+    tweak = gb.nagle_tweak(["{AAAA}", "{AAAA}", "{BBBB}"])
+    assert len(tweak.values) == 4
+
+
+def test_limpeza_sem_duplicar_nem_seguir_link(tmp_path):
+    import os, time
+    import gabriel_boost as gb
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    fora = tmp_path / "fora.txt"
+    fora.write_bytes(b"x" * 10)
+    velho = temp / "velho.tmp"
+    velho.write_bytes(b"y" * 10)
+    link = temp / "link.tmp"
+    try:
+        link.symlink_to(fora)
+    except OSError:
+        link = None
+    agora = time.time()
+    for f in (fora, velho):
+        os.utime(f, (agora - 90000, agora - 90000))
+    category = {"id": "temp_usuario", "paths": [temp, temp],
+                "min_age_hours": 24}
+    files, _skipped = gb._category_files(category, agora)
+    assert files == [velho]  # duplicado conta 1x, link fica fora
+
+
+def test_lol_preserva_bytes_e_chave_duplicada(tmp_path):
+    import gabriel_boost as gb
+    config = tmp_path / "Config"
+    config.mkdir()
+    (config / "game.cfg").write_bytes(
+        b"[General]\nWaitForVSync=1\nNome=Jos\xe9\nWaitForVSync=1\n")
+    gb.set_lol_setting(tmp_path, "lol_vsync_off", True)
+    data = (config / "game.cfg").read_bytes()
+    assert b"Jos\xe9" in data
+    assert data.count(b"WaitForVSync=0") == 2
+    assert b"WaitForVSync=1" not in data
+
+
+def test_mesma_key_nao_renova_validade(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("GSBOOST_SECRET", SECRET_TESTE)
+    key = gb.generate_key("cliente", 7, secret=SECRET_TESTE,
+                          now=1_700_000_000)
+    gb.activate_key(key, now=1_700_000_000)
+    # reativar a mesma key 3 dias depois não volta para 7 dias
+    status = gb.activate_key(key, now=1_700_000_000 + 3 * 86400)
+    assert status["dias_restantes"] == 4
+    # key nova, sim, começa a contagem dela
+    outra = gb.generate_key("cliente", 7, secret=SECRET_TESTE,
+                            now=1_700_000_000)
+    status = gb.activate_key(outra, now=1_700_000_000 + 3 * 86400)
+    assert status["dias_restantes"] == 7
+
+
+def test_excluir_key_remove_um_item_so(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(gb, "log_event", lambda *a, **k: None)
+    gb._save_generated_keys_history(
+        [{"id": "abc", "key": "K1"}, {"id": "abc", "key": "K2"}])
+    assert gb.delete_generated_key("abc") is True
+    assert [i["key"] for i in gb.generated_keys_history()] == ["K2"]
+
+
+def test_poda_de_artefatos_do_atualizador(tmp_path):
+    import gabriel_boost as gb
+    for nome in ("GSBoost-updater-0.5.5.exe", "GSBoost-updater-0.5.6.exe",
+                 "GSBoost-0.5.5.exe", "outro.txt"):
+        (tmp_path / nome).write_bytes(b"x")
+    keep = tmp_path / "GSBoost-updater-0.5.6.exe"
+    assert gb.prune_update_artifacts(tmp_path, keep=keep) == 2
+    assert keep.exists() and (tmp_path / "outro.txt").exists()
+
+
+def test_poda_de_toggles_destruidos():
+    import gabriel_boost as gb
+
+    class FakeCanvas:
+        def __init__(self, alive):
+            self._alive = alive
+
+        def winfo_exists(self):
+            return self._alive
+
+    class FakeToggle:
+        def __init__(self, alive):
+            self.canvas = FakeCanvas(alive)
+
+    vivo, morto = FakeToggle(True), FakeToggle(False)
+    toggles = {"fullscreen_opt_off": [morto, vivo]}
+    gb.prune_dead_toggles(toggles)
+    assert toggles["fullscreen_opt_off"] == [vivo]
+
+
+def test_preferencias_update_preserva_chaves(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    gb.update_preferences(lambda d: d.__setitem__("tema", "white"))
+    gb.update_preferences(lambda d: d.__setitem__("jogo_exe", "C:\\x.exe"))
+    prefs = gb._load_preferences()
+    assert prefs == {"tema": "white", "jogo_exe": "C:\\x.exe"}
+    gb._GS_IMAGE_REFS.append(object())
+    gb._clear_image_refs()
+    assert gb._GS_IMAGE_REFS == []

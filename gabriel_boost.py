@@ -447,7 +447,8 @@ def reg_read(rv: RegValue) -> Any:
 def reg_write(rv: RegValue, value: Any) -> None:
     if not IS_WINDOWS:
         raise RuntimeError("Registro só existe no Windows.")
-    reg_type = winreg.REG_SZ if rv.reg_type == "SZ" else winreg.REG_DWORD
+    reg_type = {"SZ": winreg.REG_SZ, "BINARY": winreg.REG_BINARY}.get(
+        rv.reg_type, winreg.REG_DWORD)
     with winreg.CreateKey(HIVES[rv.hive], rv.path) as key:
         if value is None:
             try:
@@ -460,6 +461,133 @@ def reg_write(rv: RegValue, value: Any) -> None:
 
 def backup_key(rv: RegValue) -> str:
     return f"{rv.hive}\\{rv.path}\\{rv.name}"
+
+
+def parse_backup_key(key: str, original: Any = None) -> RegValue | None:
+    """Reconstrói o RegValue de uma chave do backup.json.
+
+    Permite reverter entradas dinâmicas antigas (jogo trocado,
+    interface de rede que sumiu) que não estão mais em all_tweaks().
+    O tipo é inferido do valor original guardado.
+    """
+    parts = str(key).split("\\")
+    if len(parts) < 3 or parts[0] not in ("HKCU", "HKLM"):
+        return None
+    if isinstance(original, (bytes, bytearray)) or (
+            isinstance(original, dict) and "__bytes_hex__" in original):
+        reg_type = "BINARY"
+    elif isinstance(original, str):
+        reg_type = "SZ"
+    else:
+        reg_type = "DWORD"
+    return RegValue(parts[0], "\\".join(parts[1:-1]), parts[-1],
+                    None, reg_type)
+
+
+def encode_backup_value(value: Any) -> Any:
+    """Valor de registro -> JSON (bytes viram marcador hex)."""
+    if isinstance(value, (bytes, bytearray)):
+        return {"__bytes_hex__": bytes(value).hex()}
+    return value
+
+
+def decode_backup_value(value: Any) -> Any:
+    if isinstance(value, dict) and "__bytes_hex__" in value:
+        try:
+            return bytes.fromhex(str(value["__bytes_hex__"]))
+        except ValueError:
+            return None
+    return value
+
+
+# Valores compostos: o mesmo valor de registro guarda vários ajustes
+# (ex.: "GpuPreference=2;AutoHDREnable=1;"). Sobrescrever o texto
+# inteiro apaga os ajustes vizinhos; o certo é mexer só no nosso par.
+def semicolon_setting_value(current: Any, key: str) -> str | None:
+    for part in str(current or "").split(";"):
+        name, sep, value = part.partition("=")
+        if sep and name.strip().lower() == key.lower():
+            return value.strip()
+    return None
+
+
+def merge_semicolon_setting(current: Any, key: str, value: str) -> str:
+    parts, done = [], False
+    for part in str(current or "").split(";"):
+        if not part.strip():
+            continue
+        name, sep, _old = part.partition("=")
+        if sep and name.strip().lower() == key.lower():
+            if not done:
+                parts.append(f"{key}={value}")
+                done = True
+            continue  # duplicado do mesmo par: fica um só
+        parts.append(part.strip())
+    if not done:
+        parts.append(f"{key}={value}")
+    return ";".join(parts) + ";"
+
+
+def remove_semicolon_setting(current: Any, key: str) -> str | None:
+    parts = [part.strip() for part in str(current or "").split(";")
+             if part.strip() and not (
+                 part.partition("=")[1]
+                 and part.partition("=")[0].strip().lower() == key.lower())]
+    return ";".join(parts) + ";" if parts else None
+
+
+# AppCompatFlags\Layers: "~ FLAG1 FLAG2" — idem, só a nossa flag.
+def layers_has_flag(current: Any, flag: str) -> bool:
+    return flag.upper() in str(current or "").upper().split()
+
+
+def merge_layers_flag(current: Any, flag: str) -> str:
+    tokens = str(current or "").split()
+    if flag.upper() not in [t.upper() for t in tokens]:
+        tokens.append(flag)
+    if "~" not in tokens:
+        tokens.insert(0, "~")
+    return " ".join(tokens)
+
+
+def remove_layers_flag(current: Any, flag: str) -> str | None:
+    tokens = [t for t in str(current or "").split()
+              if t.upper() != flag.upper()]
+    if not tokens or tokens == ["~"]:
+        return None
+    return " ".join(tokens)
+
+
+FULLSCREEN_FLAG = "DISABLEDXMAXIMIZEDWINDOWEDMODE"
+
+
+def effective_tweak_value(tweak_id: str, rv: RegValue, current: Any) -> Any:
+    """Valor a gravar ao LIGAR, preservando ajustes vizinhos."""
+    if tweak_id == "vrr_on":
+        return merge_semicolon_setting(current, "VRROptimizeEnable", "1")
+    if tweak_id == "gpu_preference_jogo":
+        return merge_semicolon_setting(current, "GpuPreference", "2")
+    if tweak_id == "fullscreen_opt_off":
+        return merge_layers_flag(current, FULLSCREEN_FLAG)
+    if tweak_id == "sticky_filter_keys_off":
+        # limpa só o bit do atalho, preservando os outros bits
+        try:
+            flags = int(str(current).strip())
+        except (TypeError, ValueError):
+            return rv.value
+        return str(flags & ~ACCESSIBILITY_HOTKEY_ACTIVE)
+    return rv.value
+
+
+def removed_tweak_value(tweak_id: str, current: Any) -> tuple[bool, Any]:
+    """(é_composto, valor_ao_DESLIGAR) removendo só a nossa parte."""
+    if tweak_id == "vrr_on":
+        return True, remove_semicolon_setting(current, "VRROptimizeEnable")
+    if tweak_id == "gpu_preference_jogo":
+        return True, remove_semicolon_setting(current, "GpuPreference")
+    if tweak_id == "fullscreen_opt_off":
+        return True, remove_layers_flag(current, FULLSCREEN_FLAG)
+    return False, None
 
 
 # ---------------------------------------------------------------------------
@@ -597,12 +725,33 @@ def log_file() -> Path:
     return app_data_dir() / "admin.log"
 
 
+LOG_MAX_BYTES = 512 * 1024  # teto por log; passou, fica só a metade nova
+
+
+def _append_log_capped(path: Path, line: str,
+                       max_bytes: int = LOG_MAX_BYTES) -> None:
+    """Append com teto: log não cresce sem limite a cada abertura."""
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line)
+    try:
+        if path.stat().st_size <= max_bytes:
+            return
+        data = path.read_bytes()
+        tail = data[-(max_bytes // 2):]
+        # corta na primeira quebra de linha p/ não deixar linha partida
+        cut = tail.find(b"\n")
+        path.write_bytes(tail[cut + 1:] if cut >= 0 else tail)
+    except OSError:
+        pass
+
+
 def log_event(action: str, detail: str = "") -> None:
     """Registra comandos/ações executados (visível na guia Administrador)."""
     try:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        with log_file().open("a", encoding="utf-8") as fh:
-            fh.write(f"[{stamp}] {action}" + (f" :: {detail}" if detail else "") + "\n")
+        _append_log_capped(
+            log_file(),
+            f"[{stamp}] {action}" + (f" :: {detail}" if detail else "") + "\n")
     except OSError:
         pass
 
@@ -616,8 +765,8 @@ def log_update(message: str) -> None:
     """Registra um passo da atualização em update.log E no admin.log."""
     try:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        with update_log_file().open("a", encoding="utf-8") as fh:
-            fh.write(f"[{stamp}] UPDATE :: {message}\n")
+        _append_log_capped(update_log_file(),
+                           f"[{stamp}] UPDATE :: {message}\n")
     except OSError:
         pass
     log_event("UPDATE", message)
@@ -627,8 +776,16 @@ def read_admin_log(max_lines: int = 300) -> str:
     f = log_file()
     if not f.exists():
         return "(nenhum comando registrado ainda)"
-    lines = f.read_text(encoding="utf-8", errors="ignore").splitlines()
-    return "\n".join(lines[-max_lines:])
+    try:
+        # lê só o rabo do arquivo (log antigo gigante não trava a UI)
+        with f.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - LOG_MAX_BYTES))
+            text = fh.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return "(não consegui ler o log)"
+    return "\n".join(text.splitlines()[-max_lines:])
 
 
 def load_backup() -> dict:
@@ -644,6 +801,33 @@ def load_backup() -> dict:
 def save_backup(data: dict) -> None:
     backup_file().write_text(json.dumps(data, indent=2, ensure_ascii=False),
                              encoding="utf-8")
+
+
+_backup_lock = threading.RLock()
+
+
+def merge_and_save_backup(new_entries: dict) -> dict:
+    """Mescla no backup sob trava (toggle, DNS em thread e máxima
+    performance não podem perder entradas um do outro)."""
+    with _backup_lock:
+        backup = merge_backup(load_backup(), new_entries)
+        backup.setdefault("criado_em", time.strftime("%Y-%m-%d %H:%M:%S"))
+        save_backup(backup)
+        return backup
+
+
+def remove_backup_keys(keys: Any) -> None:
+    """Tira entradas já revertidas/desligadas: a próxima aplicação
+    registra o original fresco, não o de meses atrás."""
+    with _backup_lock:
+        backup = load_backup()
+        changed = False
+        for key in keys:
+            if key in backup:
+                del backup[key]
+                changed = True
+        if changed:
+            save_backup(backup)
 
 
 # ---------------------------------------------------------------------------
@@ -770,22 +954,58 @@ def selected_game_exe() -> Path | None:
     return exe if exe.exists() else None
 
 
+def _clear_game_registry_entries(exe_path: str) -> None:
+    """Remove só os ajustes por aplicativo de um jogo que saiu de cena
+    (GPU dedicada/tela cheia), preservando ajustes vizinhos."""
+    if not IS_WINDOWS or not exe_path:
+        return
+    for rv, tweak_id in (
+            (RegValue("HKCU",
+                      r"Software\Microsoft\DirectX\UserGpuPreferences",
+                      exe_path, None, "SZ"), "gpu_preference_jogo"),
+            (RegValue("HKCU",
+                      r"Software\Microsoft\Windows NT\CurrentVersion"
+                      r"\AppCompatFlags\Layers",
+                      exe_path, None, "SZ"), "fullscreen_opt_off")):
+        current = reg_read(rv)
+        if current is None:
+            continue
+        _compound, value = removed_tweak_value(tweak_id, current)
+        if value != current:
+            reg_write(rv, value)
+
+
 def save_selected_game_exe(path: str) -> str:
-    """Salva (ou limpa, com vazio) o jogo escolhido. Retorna o caminho."""
-    data = _load_preferences()
+    """Salva (ou limpa, com vazio) o jogo escolhido. Retorna o caminho.
+
+    Ao trocar de jogo, os ajustes do anterior são removidos — senão
+    cada jogo já escolhido acumula entradas no registro para sempre.
+    """
+    previous = str(_load_preferences().get("jogo_exe") or "").strip()
     cleaned = str(path or "").strip()
-    if cleaned:
-        data["jogo_exe"] = cleaned
-    else:
-        data.pop("jogo_exe", None)
-    _save_preferences(data)
+
+    def mutate(data: dict) -> None:
+        if cleaned:
+            data["jogo_exe"] = cleaned
+        else:
+            data.pop("jogo_exe", None)
+
+    update_preferences(mutate)
+    if previous and previous != cleaned:
+        try:
+            _clear_game_registry_entries(previous)
+            log_event("JOGO_TROCADO",
+                      f"ajustes de {previous} removidos; novo: "
+                      f"{cleaned or '(nenhum)'}")
+        except Exception as exc:  # trocar de jogo não pode travar
+            log_event("JOGO_TROCADO_ERRO", repr(exc))
     return cleaned
 
 
 def nagle_tweak(interface_guids: list[str]) -> Tweak | None:
     """Tweak do algoritmo de Nagle por interface de rede (experimental)."""
     values = []
-    for guid in interface_guids:
+    for guid in dict.fromkeys(interface_guids):  # sem GUID repetido
         base = (r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
                 rf"\Interfaces\{guid}")
         values.append(RegValue("HKLM", base, "TcpAckFrequency", 1))
@@ -890,7 +1110,6 @@ def apply_tweaks(selected_ids: set[str], dry_run: bool = False,
     if not IS_WINDOWS and not dry_run:
         return ["Este app aplica alterações apenas no Windows. Use --dry-run para simular."]
 
-    backup = load_backup() if IS_WINDOWS else {}
     new_entries: dict[str, Any] = {}
 
     for tweak in all_tweaks():
@@ -898,32 +1117,39 @@ def apply_tweaks(selected_ids: set[str], dry_run: bool = False,
             continue
         for rv in tweak.values:
             current = reg_read(rv)
-            new_entries[backup_key(rv)] = current
+            effective = effective_tweak_value(tweak.id, rv, current)
+            # já está no estado desejado: não grava nem registra o
+            # estado aplicado como se fosse o "original" do backup
+            if current is not None and str(current) == str(effective):
+                continue
+            new_entries[backup_key(rv)] = encode_backup_value(current)
             log.append(f"[{'SIMULAÇÃO' if dry_run else 'APLICAR'}] {tweak.title}: "
-                       f"{backup_key(rv)} = {rv.value!r} (antes: {current!r})")
+                       f"{backup_key(rv)} = {effective!r} (antes: {current!r})")
             if not dry_run:
-                reg_write(rv, rv.value)
+                reg_write(rv, effective)
 
     if not dry_run and IS_WINDOWS and "sticky_filter_keys_off" in selected_ids:
         # Registro sozinho não desliga o atalho na sessão: broadcast SPI.
         refresh_accessibility_settings()
 
     if include_power_plan:
-        current_guid = parse_active_power_scheme(run(["powercfg", "/getactivescheme"])) \
-            if IS_WINDOWS else None
+        active_out = run(["powercfg", "/getactivescheme"]) \
+            if IS_WINDOWS else ""
+        current_guid = parse_active_power_scheme(active_out)
         log.append(f"[{'SIMULAÇÃO' if dry_run else 'APLICAR'}] Plano de energia "
                    f"Desempenho Máximo (antes: {current_guid})")
         if not dry_run and IS_WINDOWS:
-            new_entries["power_scheme_guid"] = current_guid
+            # já no Desempenho Máximo: o plano aplicado não vira
+            # "original" (desligar depois cairia nele de novo)
+            if not is_ultimate_performance_output(active_out):
+                new_entries["power_scheme_guid"] = current_guid
             guid, removed = ensure_ultimate_power_plan()
             if removed:
                 log.append(f"Planos Desempenho Máximo duplicados "
                            f"removidos: {removed} (mantido {guid})")
 
-    if not dry_run and IS_WINDOWS:
-        backup = merge_backup(backup, new_entries)
-        backup.setdefault("criado_em", time.strftime("%Y-%m-%d %H:%M:%S"))
-        save_backup(backup)
+    if not dry_run and IS_WINDOWS and new_entries:
+        merge_and_save_backup(new_entries)
         log.append(f"Backup salvo em {backup_file()}")
     if not dry_run:
         for line in log:
@@ -938,27 +1164,63 @@ def apply_tweaks(selected_ids: set[str], dry_run: bool = False,
 
 
 def restore_all(dry_run: bool = False) -> list[str]:
+    """Reverte tudo pelo backup e limpa as entradas revertidas.
+
+    Cobre também entradas dinâmicas antigas (jogo/interface que não
+    existem mais), o DNS anterior e o StartupApproved binário —
+    antes essas chaves eram "desconhecidas" e ficavam para sempre.
+    """
     log: list[str] = []
     backup = load_backup() if IS_WINDOWS else {}
     if not backup:
         return ["Nenhum backup encontrado — nada para reverter."]
 
     by_key = {backup_key(v): v for t in all_tweaks() for v in t.values}
+    restored: list[str] = []
     for key, original in backup.items():
         if key in ("criado_em",):
             continue
         if key == "power_scheme_guid":
-            log.append(f"[{'SIMULAÇÃO' if dry_run else 'REVERTER'}] Plano de energia -> {original}")
-            if not dry_run and original:
-                run(["powercfg", "/setactive", str(original)])
+            target = str(original) if original else BALANCED_GUID
+            if IS_WINDOWS and not dry_run:
+                schemes = parse_power_schemes(run(["powercfg", "/list"]))
+                if schemes and target.lower() not in {
+                        sc["guid"] for sc in schemes}:
+                    # plano original sumiu (ex.: duplicado limpo na
+                    # v0.5.7): volta para o Equilibrado, com aviso
+                    log.append(f"[REVERTER] Plano original {target} não "
+                               "existe mais; usando o Equilibrado.")
+                    target = BALANCED_GUID
+            log.append(f"[{'SIMULAÇÃO' if dry_run else 'REVERTER'}] "
+                       f"Plano de energia -> {target}")
+            if not dry_run and IS_WINDOWS:
+                run(["powercfg", "/setactive", target])
+            restored.append(key)
             continue
-        rv = by_key.get(key)
+        if key == "dns_anterior":
+            previous = original if isinstance(original, dict) else {}
+            for adapter, servers in previous.items():
+                servers = [str(x) for x in (servers or [])]
+                log.append(f"[{'SIMULAÇÃO' if dry_run else 'REVERTER'}] "
+                           f"DNS de '{adapter}' -> "
+                           f"{', '.join(servers) or 'automático (DHCP)'}")
+                if not dry_run and IS_WINDOWS:
+                    run(["powershell", "-NoProfile", "-WindowStyle",
+                         "Hidden", "-Command",
+                         build_dns_restore_command(str(adapter), servers)],
+                        timeout=30)
+            restored.append(key)
+            continue
+        rv = by_key.get(key) or parse_backup_key(key, original)
         if rv is None:
             log.append(f"(ignorado, chave desconhecida) {key}")
             continue
-        log.append(f"[{'SIMULAÇÃO' if dry_run else 'REVERTER'}] {key} -> {original!r}")
-        if not dry_run:
-            reg_write(rv, original)
+        value = decode_backup_value(original)
+        log.append(f"[{'SIMULAÇÃO' if dry_run else 'REVERTER'}] "
+                   f"{key} -> {value!r}")
+        if not dry_run and IS_WINDOWS:
+            reg_write(rv, value)
+        restored.append(key)
     if not dry_run and IS_WINDOWS and any(
             backup_key(v) in backup
             for t in all_tweaks() if t.id == "sticky_filter_keys_off"
@@ -972,6 +1234,9 @@ def restore_all(dry_run: bool = False) -> list[str]:
                 if tweak.needs_reboot and any(
                         backup_key(v) in backup for v in tweak.values):
                     mark_restart_pending(tweak.id, tweak.title)
+            # revertido não fica no backup: reaplicar registra o
+            # original fresco em vez de restaurar valor antigo
+            remove_backup_keys(restored)
     return log
 
 
@@ -1861,9 +2126,9 @@ def dismissed_update_version() -> str:
 
 def dismiss_update_version(version: str) -> None:
     """'Depois' no banner: não avisa de novo para esta versão."""
-    data = _load_preferences()
-    data["update_dispensado_versao"] = str(version)
-    _save_preferences(data)
+    update_preferences(
+        lambda data: data.__setitem__(
+            "update_dispensado_versao", str(version)))
     log_event("UPDATE_DISPENSADO", f"v{version}")
 
 
@@ -2197,6 +2462,30 @@ def apply_update(current_exe: Path, new_exe: Path, pid: int,
     return 0 if swapped else 1
 
 
+def prune_update_artifacts(updates_dir: Path,
+                           keep: Path | None = None) -> int:
+    """Apaga aplicadores/downloads de versões antigas em updates/.
+
+    Cada atualização deixava um GSBoost-updater-<versão>.exe (~11 MB)
+    para trás; sem poda, a pasta cresce a cada versão. Retorna
+    quantos arquivos saíram (o em uso pode estar travado: ignora).
+    """
+    removed = 0
+    try:
+        items = list(Path(updates_dir).glob(f"{EXE_NAME}-*.exe*"))
+    except OSError:
+        return 0
+    for item in items:
+        if keep is not None and item == Path(keep):
+            continue
+        try:
+            item.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def launch_update_helper(current_exe: Path, new_exe: Path, version: str,
                          pid: int | None = None) -> Path:
     """Dispara o aplicador destacado (sobrevive ao fechamento do app).
@@ -2215,6 +2504,7 @@ def launch_update_helper(current_exe: Path, new_exe: Path, version: str,
     updates_dir.mkdir(parents=True, exist_ok=True)
     target_pid = pid or os.getpid()
     updater = updates_dir / f"{EXE_NAME}-updater-{version}.exe"
+    prune_update_artifacts(updates_dir, keep=updater)
     try:
         shutil.copyfile(new_exe, updater)
         popen_detached(build_apply_update_command(
@@ -2277,6 +2567,7 @@ def prepare_update(url: str | None = None, progress_cb: Any = None,
         dest_dir = app_data_dir() / "updates"
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / f"{EXE_NAME}-{version}.exe"
+        prune_update_artifacts(dest_dir, keep=dest)
     request = urllib.request.Request(
         manifest["url"], headers={"User-Agent": f"{APP_NAME}/{VERSION}"})
     downloaded = 0
@@ -2427,6 +2718,14 @@ def tweak_is_active(tweak: Tweak) -> bool:
         # conforme as preferências do usuário nas Configurações.
         return all(accessibility_hotkey_off(reg_read(rv))
                    for rv in tweak.values)
+    if tweak.id in ("vrr_on", "gpu_preference_jogo"):
+        key, wanted = (("VRROptimizeEnable", "1") if tweak.id == "vrr_on"
+                       else ("GpuPreference", "2"))
+        return all(semicolon_setting_value(reg_read(rv), key) == wanted
+                   for rv in tweak.values)
+    if tweak.id == "fullscreen_opt_off":
+        return all(layers_has_flag(reg_read(rv), FULLSCREEN_FLAG)
+                   for rv in tweak.values)
     return all(_values_equal(reg_read(rv), rv.value) for rv in tweak.values)
 
 
@@ -2434,9 +2733,9 @@ def is_ultimate_performance_output(output: str) -> bool:
     text = (output or "").lower()
     if ULTIMATE_PERFORMANCE_GUID in text:
         return True
-    return any(name in text for name in
-               ("desempenho máximo", "desempenho maximo",
-                "ultimate performance", "alto desempenho"))
+    # "Alto desempenho" (High performance) NÃO é o Desempenho Máximo:
+    # contar como ativo fazia o máxima performance pular o plano.
+    return any(name in text for name in ULTIMATE_PLAN_NAMES)
 
 
 def power_plan_is_active() -> bool:
@@ -3470,9 +3769,10 @@ def set_startup_enabled(entry: dict, enabled: bool) -> str:
     name = entry.get("approved_name") or entry["nome"]
     rv = RegValue(entry["hive"], entry["approved_path"], name, None,
                   "BINARY")
-    backup = load_backup()
-    backup = merge_backup(backup, {backup_key(rv): None})
-    save_backup(backup)
+    # guarda o valor REAL anterior (app já desabilitado tem bytes
+    # próprios; gravar None faria o reverter religar o app)
+    merge_and_save_backup(
+        {backup_key(rv): encode_backup_value(reg_read(rv))})
     with winreg.CreateKey(HIVES[rv.hive], rv.path) as key:
         winreg.SetValueEx(key, rv.name, 0, winreg.REG_BINARY,
                           startup_approved_bytes(enabled))
@@ -3526,18 +3826,32 @@ def build_dns_command(adapter: str, choice: str) -> str:
             f"-ServerAddresses '{server}'")
 
 
+def build_dns_restore_command(adapter: str, servers: list[str]) -> str:
+    """Comando p/ voltar ao DNS anterior (vazio = automático/DHCP)."""
+    safe = adapter.replace("'", "''")
+    if not servers:
+        return (f"Set-DnsClientServerAddress -InterfaceAlias '{safe}' "
+                "-ResetServerAddresses")
+    quoted = ",".join("'" + str(x).replace("'", "''") + "'"
+                       for x in servers)
+    return (f"Set-DnsClientServerAddress -InterfaceAlias '{safe}' "
+            f"-ServerAddresses {quoted}")
+
+
 def set_dns(adapter: str, choice: str) -> str:
     """Aplica o DNS escolhido salvando o anterior no backup (admin)."""
     if choice not in DNS_CHOICES:
         return f"Escolha de DNS desconhecida: {choice}"
     if not IS_WINDOWS:
         return "DNS só pode ser alterado no Windows."
-    backup = merge_backup(load_backup(),
-                          {"dns_anterior": dns_status()})
-    save_backup(backup)
+    merge_and_save_backup({"dns_anterior": dns_status()})
     out = run(["powershell", "-NoProfile", "-WindowStyle", "Hidden",
                "-Command", build_dns_command(adapter, choice)],
               timeout=30).strip()
+    if choice == "automatico":
+        # usuário escolheu o automático como estado atual: o DNS
+        # antigo não volta num "Reverter tudo" futuro
+        remove_backup_keys(["dns_anterior"])
     log_event("DNS", f"{adapter} -> {choice}")
     label = {"automatico": "automático (DHCP)", "cloudflare": "1.1.1.1",
              "google": "8.8.8.8"}[choice]
@@ -3619,6 +3933,7 @@ def _category_files(category: dict, now: float) -> tuple[list[Path], int]:
     cutoff = now - category.get("min_age_hours", 0) * 3600
     patterns = category.get("patterns")
     files: list[Path] = []
+    seen: set[str] = set()
     skipped_recent = 0
     for base in category["paths"]:
         if not str(base) or not base.exists():
@@ -3630,8 +3945,14 @@ def _category_files(category: dict, now: float) -> tuple[list[Path], int]:
             continue
         for item in candidates:
             try:
-                if not item.is_file():
+                # link/junction dentro do cache não leva a limpeza
+                # para fora das pastas conhecidas
+                if item.is_symlink() or not item.is_file():
                     continue
+                marker = str(item).lower()
+                if marker in seen:  # caminhos sobrepostos: conta 1x
+                    continue
+                seen.add(marker)
                 if item.stat().st_mtime > cutoff:
                     skipped_recent += 1
                     continue
@@ -3644,6 +3965,7 @@ def _category_files(category: dict, now: float) -> tuple[list[Path], int]:
 def _empty_dirs(category: dict, now: float) -> list[Path]:
     cutoff = now - category.get("min_age_hours", 0) * 3600
     result: list[Path] = []
+    seen: set[str] = set()
     for base in category["paths"]:
         if not str(base) or not base.exists():
             continue
@@ -3654,6 +3976,12 @@ def _empty_dirs(category: dict, now: float) -> list[Path]:
             continue
         for folder in dirs:
             try:
+                if folder.is_symlink():
+                    continue
+                marker = str(folder).lower()
+                if marker in seen:
+                    continue
+                seen.add(marker)
                 if not any(folder.iterdir()) and \
                         folder.stat().st_mtime <= cutoff:
                     result.append(folder)
@@ -3872,7 +4200,9 @@ def set_config_value(text: str, key: str, value: str) -> str | None:
     pattern = re.compile(rf"(?im)^(\s*{re.escape(key)}\s*[=:]\s*)\S+(\s*)$")
     if not pattern.search(text or ""):
         return None
-    return pattern.sub(rf"\g<1>{value}\g<2>", text, count=1)
+    # todas as ocorrências: chave duplicada no arquivo não deixa
+    # um valor velho valendo por trás do toggle
+    return pattern.sub(rf"\g<1>{value}\g<2>", text)
 
 
 def lol_setting_state(install: Path | None, setting_id: str) -> bool | None:
@@ -3882,8 +4212,8 @@ def lol_setting_state(install: Path | None, setting_id: str) -> bool | None:
     filename, key, on_value, _off, _t, _d = LOL_SETTINGS[setting_id]
     config = install / "Config" / filename
     try:
-        current = parse_config_value(config.read_text(
-            encoding="utf-8", errors="ignore"), key)
+        current = parse_config_value(config.read_bytes().decode(
+            "utf-8", errors="surrogateescape"), key)
     except OSError:
         return None
     if current is None:
@@ -3896,7 +4226,10 @@ def set_lol_setting(install: Path, setting_id: str, enabled: bool) -> str:
     filename, key, on_value, off_value, title, _d = LOL_SETTINGS[setting_id]
     config = install / "Config" / filename
     try:
-        text = config.read_text(encoding="utf-8", errors="ignore")
+        # surrogateescape: bytes fora do UTF-8 voltam intactos —
+        # editar a config repetidas vezes não corrompe o arquivo
+        text = config.read_bytes().decode("utf-8",
+                                          errors="surrogateescape")
     except OSError as exc:
         return f"Não consegui ler {config}: {exc}"
     updated = set_config_value(text, key, on_value if enabled else off_value)
@@ -3905,8 +4238,10 @@ def set_lol_setting(install: Path, setting_id: str, enabled: bool) -> str:
                 "reconhecido, nada foi editado.")
     backup = config.with_suffix(config.suffix + ".bak")
     if not backup.exists():
-        backup.write_text(text, encoding="utf-8")
-    config.write_text(updated, encoding="utf-8")
+        backup.write_bytes(text.encode("utf-8",
+                                       errors="surrogateescape"))
+    config.write_bytes(updated.encode("utf-8",
+                                      errors="surrogateescape"))
     log_event("LOL_ON" if enabled else "LOL_OFF", f"{setting_id} ({key})")
     return (f"{'Ligado' if enabled else 'Desligado'}: {title}. "
             f"Backup em {backup.name}; vale na próxima abertura do cliente.")
@@ -3923,11 +4258,22 @@ def set_tweak(tweak_id: str, enabled: bool) -> list[str]:
         backup = load_backup() if IS_WINDOWS else {}
         lines = []
         for rv in tweak.values:
-            original = backup.get(backup_key(rv))
+            compound, removed = removed_tweak_value(
+                tweak_id, reg_read(rv) if IS_WINDOWS else None)
+            if compound:
+                # valor composto: sai só a nossa parte, o resto fica
+                original = removed
+                note = "removendo só o ajuste do GS Boost"
+            else:
+                original = decode_backup_value(
+                    backup.get(backup_key(rv)))
+                note = "valor original do backup"
             lines.append(f"[DESLIGAR] {tweak.title}: {backup_key(rv)} "
-                         f"-> {original!r} (valor original do backup)")
+                         f"-> {original!r} ({note})")
             if IS_WINDOWS:
                 reg_write(rv, original)  # None = apaga o valor (estado padrão)
+        if IS_WINDOWS:
+            remove_backup_keys([backup_key(rv) for rv in tweak.values])
         if IS_WINDOWS and tweak_id == "sticky_filter_keys_off":
             refresh_accessibility_settings()
         if not IS_WINDOWS:
@@ -3946,9 +4292,17 @@ def set_power_plan(enabled: bool) -> list[str]:
         lines = apply_tweaks(set(), dry_run=False, include_power_plan=True)
     else:
         original = load_backup().get("power_scheme_guid") or BALANCED_GUID
-        lines = [f"[DESLIGAR] Plano de energia -> {original}"]
+        lines = []
         if IS_WINDOWS:
+            schemes = parse_power_schemes(run(["powercfg", "/list"]))
+            if schemes and str(original).lower() not in {
+                    sc["guid"] for sc in schemes}:
+                lines.append(f"[DESLIGAR] Plano original {original} não "
+                             "existe mais; usando o Equilibrado.")
+                original = BALANCED_GUID
             run(["powercfg", "/setactive", str(original)])
+            remove_backup_keys(["power_scheme_guid"])
+        lines.append(f"[DESLIGAR] Plano de energia -> {original}")
     log_event("TOGGLE_ON" if enabled else "TOGGLE_OFF", "power_plan")
     for line in lines:
         log_event("DETALHE", line)
@@ -4552,10 +4906,21 @@ class LicenseProvider:
     def activate(self, key: str, now: float | None = None) -> dict:
         info = self.validate(key)
         now = time.time() if now is None else now
+        key_hash = hashlib.sha256(
+            re.sub(r"[^A-Za-z2-7]", "", key).upper()
+            .encode("utf-8")).hexdigest()
+        try:
+            previous = json.loads(
+                license_file().read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            previous = {}
+        if previous.get("key_hash") == key_hash and \
+                previous.get("ativada_em") is not None:
+            # mesma key de novo NÃO renova a validade: a contagem é
+            # da primeira ativação (senão reativar estende para sempre)
+            return self.status(now=now)
         record = {
-            "key_hash": hashlib.sha256(
-                re.sub(r"[^A-Za-z2-7]", "", key).upper()
-                .encode("utf-8")).hexdigest(),
+            "key_hash": key_hash,
             "tipo": info["tipo"],
             "dias": info["dias"],
             "permanente": info["permanente"],
@@ -4702,6 +5067,22 @@ def wheel_route(modal_open: bool, over_inner: bool, in_content: bool,
     return None
 
 
+def prune_dead_toggles(toggles: dict) -> dict:
+    """Remove toggles cujo canvas já foi destruído (rebuild da página
+    Jogos ao trocar de jogo): sincronizar um canvas morto quebrava
+    o clique e a lista só crescia."""
+    for tweak_id in list(toggles):
+        alive = []
+        for instance in toggles[tweak_id]:
+            try:
+                if instance.canvas.winfo_exists():
+                    alive.append(instance)
+            except Exception:
+                continue
+        toggles[tweak_id] = alive
+    return toggles
+
+
 def scrollbar_thumb_geometry(track_height: int, first: float,
                              last: float, min_thumb: int = 36,
                              pad: int = 2) -> tuple[int, int, bool]:
@@ -4778,8 +5159,12 @@ def _save_generated_keys_history(history: list[dict]) -> None:
 def delete_generated_key(key_id: str) -> bool:
     """Remove um item do histórico local. True se removeu."""
     history = generated_keys_history()
-    kept = [item for item in history if item.get("id") != key_id]
-    if len(kept) == len(history):
+    kept = list(history)
+    for index, item in enumerate(kept):
+        if item.get("id") == key_id:
+            del kept[index]  # um item só (ids curtos podem colidir)
+            break
+    else:
         return False
     _save_generated_keys_history(kept)
     log_event("KEY_HISTORICO_EXCLUIR", f"id={key_id}")
@@ -5736,15 +6121,7 @@ def load_theme() -> str:
 
 def save_theme(theme: str) -> str:
     theme = theme if theme in THEMES else "dark"
-    try:
-        data = json.loads(preferences_file().read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            data = {}
-    except (ValueError, OSError):
-        data = {}
-    data["tema"] = theme
-    preferences_file().write_text(json.dumps(data, indent=2),
-                                  encoding="utf-8")
+    update_preferences(lambda data: data.__setitem__("tema", theme))
     return theme
 
 
@@ -5774,6 +6151,20 @@ def _load_preferences() -> dict:
 def _save_preferences(data: dict) -> None:
     preferences_file().write_text(json.dumps(data, indent=2),
                                   encoding="utf-8")
+
+
+_preferences_lock = threading.RLock()
+
+
+def update_preferences(mutator) -> dict:
+    """Lê-altera-salva preferencias.json sob trava: escritas
+    simultâneas (tema, jogo, Discord, update dispensado) não
+    apagam as chaves uma da outra."""
+    with _preferences_lock:
+        data = _load_preferences()
+        mutator(data)
+        _save_preferences(data)
+        return data
 
 
 def validate_discord_url(url: str) -> str:
@@ -5812,12 +6203,14 @@ def get_discord_invite_url() -> str:
 def save_discord_invite_url(url: str) -> str:
     """Salva (ou limpa, com vazio) o link do Discord nas preferencias."""
     normalized = validate_discord_url(url)
-    data = _load_preferences()
-    if normalized:
-        data["discord_invite_url"] = normalized
-    else:
-        data.pop("discord_invite_url", None)
-    _save_preferences(data)
+
+    def mutate(data: dict) -> None:
+        if normalized:
+            data["discord_invite_url"] = normalized
+        else:
+            data.pop("discord_invite_url", None)
+
+    update_preferences(mutate)
     log_event("DISCORD_LINK", "configurado" if normalized else "limpo")
     return normalized
 
@@ -5945,8 +6338,14 @@ def _set_app_user_model_id() -> None:
         pass
 
 
-_GS_IMAGE_REFS: list = []  # PhotoImages nunca liberadas (GC em outra
+_GS_IMAGE_REFS: list = []  # PhotoImages da janela atual (GC em outra
 # thread derruba o Tcl: "async handler deleted by the wrong thread")
+
+
+def _clear_image_refs() -> None:
+    """Janela fechada: solta as PhotoImages dela. Sem isso, cada
+    troca de tema acumulava imagens mortas na lista para sempre."""
+    _GS_IMAGE_REFS.clear()
 
 
 def _apply_window_icon(root) -> None:
@@ -6458,7 +6857,11 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
     ACCENT, ACCENT2 = pal["ACCENT"], pal["ACCENT2"]
     result = {"kind": "closed", "theme": theme_name}
 
+    busy = {"ativando": False}
+
     def switch_theme() -> None:
+        if busy["ativando"]:
+            return  # não destrói a janela com a validação em curso
         new_theme = "white" if theme_name == "dark" else "dark"
         save_theme(new_theme)
         result.update(kind="theme", theme=new_theme)
@@ -6515,6 +6918,7 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
             root.after(50, poll)
             return
         if not ok:
+            busy["ativando"] = False
             sequence.fail()
             loading.stop()
             loading.pack_forget()
@@ -6532,10 +6936,13 @@ def _activation_window(theme_name: str, lic_status: dict) -> tuple[str, str]:
         root.destroy()
 
     def do_activate() -> None:
+        if busy["ativando"]:
+            return  # Enter/clique repetido não dispara outra thread
         key = key_entry.get().strip()
         if not key:
             message.config(text="Cole a sua key para ativar.")
             return
+        busy["ativando"] = True
         message.config(text="")
         set_controls("disabled")
         sequence.start()
@@ -6631,14 +7038,18 @@ def launch_gui() -> None:
         status = license_status()
         if not status.get("ativa"):
             kind, theme = _activation_window(theme, status)
+            _clear_image_refs()
             if kind == "closed":
                 return
             if kind == "theme":
                 continue
             # ativou: cai para a splash e abre a principal
         if not _splash_window(theme):
+            _clear_image_refs()
             return
+        _clear_image_refs()
         restart_theme = _launch_gui_once(theme)
+        _clear_image_refs()
         if not restart_theme:
             return
         theme = restart_theme
@@ -6817,10 +7228,12 @@ def _launch_gui_once(theme_name: str) -> str | None:
         page_status[key] = box
 
     def toggle_state(tweak_id: str, default: bool = False) -> bool:
+        prune_dead_toggles(toggles)
         instances = toggles.get(tweak_id) or []
         return instances[0].state if instances else default
 
     def sync_toggles(tweak_id: str, value: bool, source=None) -> None:
+        prune_dead_toggles(toggles)
         for instance in toggles.get(tweak_id, []):
             if instance is not source:
                 instance.set_state(value)
@@ -7048,6 +7461,9 @@ def _launch_gui_once(theme_name: str) -> str | None:
         dupla."""
         inner_scroll_targets[widget] = target if target is not None \
             else widget
+        widget.bind("<Destroy>",
+                    lambda _e, w=widget: inner_scroll_targets.pop(w, None),
+                    add="+")
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             widget.bind(sequence,
                         lambda e, w=widget: _on_mouse_wheel(
@@ -7082,8 +7498,17 @@ def _launch_gui_once(theme_name: str) -> str | None:
         canvas.bind("<Configure>", fit_width)
         return inner
 
-    def run_async(fn, done) -> None:
-        """Roda fn() em thread (UI não trava) e chama done(resultado)."""
+    async_inflight: set[str] = set()
+
+    def run_async(fn, done, key: str | None = None) -> None:
+        """Roda fn() em thread (UI não trava) e chama done(resultado).
+
+        Com `key`, cliques repetidos enquanto roda são ignorados —
+        nada de threads duplicadas disputando a mesma página/DNS."""
+        if key is not None:
+            if key in async_inflight:
+                return
+            async_inflight.add(key)
         import queue as queue_module
         results: queue_module.Queue = queue_module.Queue()
 
@@ -7099,6 +7524,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             except queue_module.Empty:
                 root.after(120, poll)
                 return
+            async_inflight.discard(key)
             done(value if ok else f"Erro: {value}")
 
         threading.Thread(target=worker, daemon=True).start()
@@ -7515,6 +7941,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
         add_page_status(frame, key)
 
     def refresh_toggles() -> None:
+        prune_dead_toggles(toggles)
         if not IS_WINDOWS:
             return
         for tweak in all_tweaks():
@@ -7674,6 +8101,9 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     def check_update_on_open() -> None:
         """Verificação silenciosa ao abrir: erro de rede = só log."""
+        if update_state.get("checking"):
+            return
+        update_state["checking"] = True
         failure = consume_update_failure()
         if failure:
             show_update_banner("⚠ " + failure, mode="aviso")
@@ -7709,6 +8139,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             except queue_module.Empty:
                 root.after(200, poll)
                 return
+            update_state["checking"] = False
             if version:
                 update_state["version"] = version
                 set_version_chip_dot(True)
@@ -7964,7 +8395,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     def refresh_home() -> None:
         summary_label.config(text="Lendo informações do PC…")
-        run_async(home_data, render_home)
+        run_async(home_data, render_home, key="home")
         if not usage_state["started"]:
             usage_state["started"] = True
             live_tick()
@@ -7981,7 +8412,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             refresh_admin_log()
 
         page_message("geral", "Rodando diagnóstico completo…")
-        run_async(scan_system, done)
+        run_async(scan_system, done, key="diagnostico")
 
     bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
     btn(bar, "Atualizar informações", refresh_home, primary=True)
@@ -8237,7 +8668,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     def refresh_startup() -> None:
         page_message("inicializacao", "Lendo apps de inicialização…")
-        run_async(startup_entries, render_startup)
+        run_async(startup_entries, render_startup, key="startup")
 
     bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
     btn(bar, "Atualizar lista", refresh_startup, primary=True)
@@ -8670,7 +9101,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             show("rede", json.dumps(info, indent=2, ensure_ascii=False))
 
         status.config(text="Lendo diagnóstico de rede…")
-        run_async(network_info, done)
+        run_async(network_info, done, key="rede_info")
 
     # --- testes ao vivo: cada disparo aparece na caixinha na hora ---
     net_test: dict[str, Any] = {"cancel": None, "buttons": []}
@@ -8824,7 +9255,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             return
         page_message("rede", "Aplicando DNS…")
         run_async(work, lambda msg: (page_message("rede", str(msg)),
-                                     refresh_admin_log()))
+                                     refresh_admin_log()), key="dns")
 
     dns_bar = tk.Frame(frame, bg=BG)
     dns_bar.pack(anchor="w", padx=2, pady=4)
@@ -8975,7 +9406,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     def do_bios_analysis() -> None:
         page_message("bios", "Analisando a BIOS (somente leitura)…")
-        run_async(bios_analysis, render_bios)
+        run_async(bios_analysis, render_bios, key="bios")
 
     def do_reboot_bios() -> None:
         if messagebox.askyesno(
