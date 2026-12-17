@@ -1455,10 +1455,10 @@ def test_limpeza_selecao_checkbox():
         "categorias": 0, "arquivos": 0, "mb": 0.0}
 
 
-def test_version_0_5_11():
+def test_version_0_5_12():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.11"
-    assert is_newer(VERSION, "0.5.10")
+    assert VERSION == "0.5.12"
+    assert is_newer(VERSION, "0.5.11")
 
 
 def test_limpeza_categoria_vazia_e_limpo_sem_checkbox():

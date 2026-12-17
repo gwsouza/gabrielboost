@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.11 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.12 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.11"
+VERSION = "0.5.12"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -7155,6 +7155,7 @@ def launch_gui() -> None:
                                      "existente e saiu")
         return
     theme = load_theme()
+    preserved: dict[str, Any] = {}
     log_event("ABERTURA", f"iniciando versao={VERSION}")
     while True:
         status = license_status()
@@ -7166,22 +7167,25 @@ def launch_gui() -> None:
             if kind == "theme":
                 continue
             # ativou: cai para a splash e abre a principal
-        log_event("ABERTURA", "splash")
-        if not _splash_window(theme):
+        if not preserved:
+            log_event("ABERTURA", "splash")
+            if not _splash_window(theme):
+                _clear_image_refs()
+                return
             _clear_image_refs()
-            return
-        _clear_image_refs()
-        log_event("ABERTURA", "splash concluida, abrindo principal")
-        restart_theme = _launch_gui_once(theme)
+            log_event("ABERTURA", "splash concluida, abrindo principal")
+        restart_theme, preserved = _launch_gui_once(theme, preserved)
         _clear_image_refs()
         if not restart_theme:
             return
         theme = restart_theme
 
 
-def _launch_gui_once(theme_name: str) -> str | None:
-    """Uma janela do app. Retorna o tema para reabrir (troca de tema ou
-    ativação concluída) ou None ao fechar de vez."""
+def _launch_gui_once(theme_name: str,
+                     preserved: dict | None = None) -> tuple[str | None, dict]:
+    """Uma janela do app. Retorna (tema para reabrir, estado preservado)
+    na troca de tema — reabre no mesmo lugar/página, sem splash — ou
+    (None, {}) ao fechar de vez."""
     import tkinter as tk
     from tkinter import messagebox
 
@@ -7193,7 +7197,10 @@ def _launch_gui_once(theme_name: str) -> str | None:
     OUTPUT_BG, OUTPUT_FG = pal["OUTPUT_BG"], pal["OUTPUT_FG"]
     BTN_BG, BTN_ACTIVE, OK = pal["BTN_BG"], pal["BTN_ACTIVE"], pal["OK"]
     INPUT_BG = pal["INPUT_BG"]
-    restart: dict[str, str | None] = {"theme": None}
+    restart: dict[str, Any] = {"theme": None, "preserved": {}}
+    preserved = preserved or {}
+    nav_state: dict[str, str | None] = {"active": "Visão geral",
+                                        "hover": None}
     lic_status = license_status()
     log_event("ABERTURA", f"montando janela principal versao={VERSION}")
     # Premissa do otimizador: máxima performance sempre ligada, garantida
@@ -7233,7 +7240,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
     root = tk.Tk()
     root.title(f"{APP_NAME} {VERSION}")
     _log_tk_exceptions(root)
-    root.geometry("1020x720")
+    root.geometry(preserved.get("geometry") or "1020x720")
     root.minsize(900, 620)
     root.configure(bg=BG)
     _apply_window_icon(root)
@@ -7251,9 +7258,15 @@ def _launch_gui_once(theme_name: str) -> str | None:
         root.destroy()
 
     def toggle_theme() -> None:
+        # troca de tema sem "reiniciar": reabre a janela no mesmo
+        # lugar e na mesma página, sem splash — só a cor muda
         new_theme = "white" if theme_name == "dark" else "dark"
         save_theme(new_theme)
         restart["theme"] = new_theme
+        restart["preserved"] = {
+            "geometry": root.geometry(),
+            "page": nav_state.get("active"),
+        }
         root.destroy()
 
     if custom_chrome:
@@ -7475,9 +7488,6 @@ def _launch_gui_once(theme_name: str) -> str | None:
     # Enter/Leave — na v0.5.3 o Leave se perdia ao redesenhar os
     # itens do canvas sob o ponteiro e todos os itens por onde o
     # mouse passava ficavam "acesos".
-    nav_state: dict[str, str | None] = {"active": "Visão geral",
-                                        "hover": None}
-
     def refresh_nav() -> None:
         for key, canvas in nav_buttons.items():
             active, hover = nav_item_state(key, nav_state["active"],
@@ -9966,13 +9976,14 @@ def _launch_gui_once(theme_name: str) -> str | None:
              font=("Segoe UI", 8), fg=pal["FAINT"], bg=SIDEBAR,
              justify="left").pack(side="bottom", anchor="w", padx=18, pady=14)
 
-    select_page("Visão geral")
+    select_page(preserved.get("page")
+                if preserved.get("page") in pages else "Visão geral")
     root.after(300, refresh_home)
     root.after(900, check_update_on_open)
     log_event("APP_ABERTO",
               f"versao={VERSION} licenca={license_label(lic_status)}")
     root.mainloop()
-    return restart["theme"]
+    return restart["theme"], restart["preserved"]
 
 
 

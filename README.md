@@ -771,3 +771,8 @@ próprio .exe) e mede ping a cada ~2s em segundo plano; Finalizar
 mostra resumo com sinalização (estável/oscilações/instável) e
 registra no Histórico. FPS automático via PresentMon fica para
 uma próxima etapa.
+
+### v0.5.12 — troca de tema sem reiniciar
+
+Alternar dark/white reabre a janela no mesmo lugar e na mesma
+página, sem splash: visualmente só a cor muda.
