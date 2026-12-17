@@ -113,7 +113,7 @@ STATIC_TWEAKS: tuple[Tweak, ...] = (
     Tweak(
         id="hags",
         title="Agendamento de GPU por hardware (HAGS)",
-        description="Pode reduzir latência em GPUs atuais; em alguns PCs causa stutter. Teste A/B e reverta se piorar.",
+        description="Pode reduzir latência em placas de vídeo dedicadas atuais (NVIDIA/AMD) e também em vídeo integrado. ⚠️ Em alguns jogos/drivers causa travadinhas e até fechamento do jogo: teste um de cada vez, reinicie o PC e desligue aqui se piorar.",
         evidence="experimental",
         default=False,
         values=(
@@ -7896,6 +7896,12 @@ def _launch_gui_once(theme_name: str) -> str | None:
         instance: dict[str, Any] = {}
 
         def on_change(enabled: bool) -> bool:
+            if enabled and tweak.id == "hags" and not messagebox.askyesno(
+                    APP_NAME, "O HAGS pode causar travadinhas e até "
+                              "fechamento em alguns jogos/drivers. "
+                              "Ele vale após reiniciar o PC e dá para "
+                              "desligar aqui a qualquer momento. Ligar?"):
+                return False
             if enabled and tweak.needs_admin and not messagebox.askyesno(
                     APP_NAME, f"'{tweak.title}' exige permissão do "
                               "Windows (executar como administrador). "
