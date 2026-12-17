@@ -710,3 +710,13 @@ no log (ABERTURA), o modo máxima performance aplica em segundo
 plano sem segurar a tela, cada comando de plano de energia tem
 timeout curto de 5s com falha registrada, e a limpeza de planos
 duplicados roda mesmo quando o plano já está ativo.
+
+### Correção v0.5.10 — splash com rede de segurança
+
+O log da v0.5.9 mostrou o travamento na splash (`ABERTURA ::
+splash` e nada depois): qualquer erro num passo do carregamento
+matava a sequência e a janela ficava preta para sempre, com o erro
+invisível no stderr do exe windowed. Agora a splash tem limite de
+4s que força a abertura da janela principal, cada passo é
+protegido com registro do erro, e erros de callback da interface
+vão para o log (`ERRO_GUI`).

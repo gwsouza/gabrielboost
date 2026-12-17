@@ -1464,10 +1464,10 @@ def test_lol_config_com_backup(tmp_path):
 # duas instâncias abertas, ambas na versão velha.
 # ---------------------------------------------------------------------------
 
-def test_version_0_5_9():
+def test_version_0_5_10():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.9"
-    assert is_newer(VERSION, "0.5.8")
+    assert VERSION == "0.5.10"
+    assert is_newer(VERSION, "0.5.9")
 
 
 def test_limpeza_categoria_vazia_e_limpo_sem_checkbox():

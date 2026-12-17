@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.9 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.10 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.9"
+VERSION = "0.5.10"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -6831,6 +6831,17 @@ class _LoadingIndicator:
             self.running = False
 
 
+def _log_tk_exceptions(root) -> None:
+    """Erro em callback Tk vai para o log, nunca some no stderr
+    invisível do exe windowed (splash preta em 17/12/2026)."""
+    def handler(exc_type, exc, tb) -> None:
+        log_event("ERRO_GUI", f"{exc_type.__name__}: {exc}")
+    try:
+        root.report_callback_exception = handler
+    except Exception:
+        pass
+
+
 def _compact_root(theme_name: str, title: str,
                   size: tuple[int, int]):
     """Janela compacta centralizada, não redimensionável (login Steam)."""
@@ -6838,6 +6849,7 @@ def _compact_root(theme_name: str, title: str,
 
     pal = theme_palette(theme_name)
     root = tk.Tk()
+    _log_tk_exceptions(root)
     root.title(title)
     root.resizable(False, False)
     root.configure(bg=pal["BG"])
@@ -7047,20 +7059,48 @@ def _splash_window(theme_name: str) -> bool:
     sequence = LoadingSequence(SPLASH_LOADING_STEPS)
     loading.start(sequence.start())
 
+    finished = {"done": False}
+
+    def finish_splash() -> None:
+        if finished["done"]:
+            return
+        finished["done"] = True
+        try:
+            loading.stop()
+        except Exception:
+            pass
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
     def step() -> None:
         # lê licença/preferências de verdade entre as etapas (rápido e
-        # sem travar: são leituras locais pequenas)
-        license_status()
-        load_theme()
-        sequence.advance()
-        if sequence.done:
-            loading.stop()
-            root.destroy()
+        # sem travar: são leituras locais pequenas). Qualquer erro aqui
+        # NÃO pode prender o app na splash preta (bug real 17/12/2026):
+        # registra e segue para a janela principal.
+        try:
+            license_status()
+            load_theme()
+            sequence.advance()
+            if sequence.done:
+                finish_splash()
+                return
+            loading.set_text(sequence.text)
+        except Exception as exc:
+            log_event("ABERTURA", f"splash falhou, seguindo: {exc!r}")
+            finish_splash()
             return
-        loading.set_text(sequence.text)
         root.after(320, step)
 
+    def watchdog() -> None:
+        if not finished["done"]:
+            log_event("ABERTURA", "splash demorou demais, forçando "
+                                  "abertura da janela principal")
+            finish_splash()
+
     root.after(320, step)
+    root.after(4000, watchdog)
     root.mainloop()
     return not state["closed"]
 
@@ -7152,6 +7192,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     root = tk.Tk()
     root.title(f"{APP_NAME} {VERSION}")
+    _log_tk_exceptions(root)
     root.geometry("1020x720")
     root.minsize(900, 620)
     root.configure(bg=BG)
