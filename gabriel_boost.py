@@ -866,6 +866,8 @@ def user_history_lines(log_text: str, max_items: int = 100) -> list[str]:
             label = detail.split(" fps=")[0]
             text = (f"Benchmark ({label}): "
                     + (f"{float(fps.group(1)):.0f} FPS" if fps else ""))
+        elif action == "MEDICAO":
+            text = detail
         elif action == "LICENCA_ATIVADA":
             text = "GS Boost ativado neste PC"
         elif action == "PLANO_ENERGIA" and "removidos" in detail:
@@ -1397,6 +1399,94 @@ def ping_statistics(times: list[float], sent: int) -> dict:
 
 def summarize_ping_output(output: str, sent: int) -> dict:
     return ping_statistics(parse_ping_samples(output), sent)
+
+
+# Medição durante a partida (Benchmark): detecta o jogo em primeiro
+# plano e mede ping em segundo plano. FPS automático (PresentMon)
+# fica para uma próxima etapa — aqui o FPS continua manual/importado.
+KNOWN_GAMES = {
+    "cs2.exe": "Counter-Strike 2",
+    "league of legends.exe": "League of Legends",
+    "valorant-win64-shipping.exe": "VALORANT",
+    "fortniteclient-win64-shipping.exe": "Fortnite",
+    "r5apex.exe": "Apex Legends",
+    "overwatch.exe": "Overwatch 2",
+    "dota2.exe": "Dota 2",
+    "rocketleague.exe": "Rocket League",
+    "gta5.exe": "GTA V",
+    "cod.exe": "Call of Duty",
+    "rainbowsix.exe": "Rainbow Six Siege",
+    "pubg.exe": "PUBG",
+    "tslgame.exe": "PUBG",
+    "minecraft.exe": "Minecraft",
+    "javaw.exe": "Minecraft (Java)",
+    "robloxplayerbeta.exe": "Roblox",
+    "deadbydaylight-win64-shipping.exe": "Dead by Daylight",
+    "eldenring.exe": "Elden Ring",
+    "witcher3.exe": "The Witcher 3",
+    "cyberpunk2077.exe": "Cyberpunk 2077",
+}
+
+
+def game_display_name(exe_name: str | None) -> str | None:
+    """Nome amigável do jogo pelo executável; None se não for jogo
+    conhecido (aí mostramos o próprio .exe)."""
+    if not exe_name:
+        return None
+    return KNOWN_GAMES.get(exe_name.strip().lower())
+
+
+def foreground_process_name() -> str | None:
+    """Executável da janela em primeiro plano (Windows, só leitura)."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value or pid.value == os.getpid():
+            return None
+        handle = kernel32.OpenProcess(0x1000, False, pid.value)
+        if not handle:
+            return None
+        try:
+            buffer = ctypes.create_unicode_buffer(512)
+            size = wintypes.DWORD(512)
+            if kernel32.QueryFullProcessImageNameW(
+                    handle, 0, buffer, ctypes.byref(size)):
+                return Path(buffer.value).name
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
+    return None
+
+
+def measurement_verdict(stats: dict, game: str | None,
+                        seconds: float) -> str:
+    """Resumo + sinalização da medição, em linguagem simples."""
+    minutes = max(1, round(seconds / 60))
+    head = (f"Medição de {minutes} min"
+            + (f" em {game}" if game else "") + ": ")
+    if not stats.get("respostas"):
+        return head + "sem respostas de ping (rede/ICMP indisponível)."
+    avg, worst = stats["media_ms"], stats["max_ms"]
+    loss, jitter = stats["perda_pct"], stats["jitter_ms"]
+    parts = [f"ping médio {avg:.0f} ms", f"pior momento {worst:.0f} ms",
+             f"perda {loss}%"]
+    if loss >= 5 or jitter >= 10:
+        signal = "⚠️ conexão instável — tende a travar/teleportar no jogo"
+    elif loss > 0 or jitter >= 3 or worst >= avg * 3:
+        signal = "🟡 conexão ok, com oscilações perceptíveis"
+    else:
+        signal = "✅ conexão estável durante a partida"
+    return head + " · ".join(parts) + f" — {signal}."
 
 
 def interpret_ping(stats: dict) -> list[str]:
@@ -8477,6 +8567,71 @@ def _launch_gui_once(theme_name: str) -> str | None:
                          "variação normal do jogo.",
              font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
              justify="left").pack(anchor="w", padx=6, pady=(0, 6))
+    # ---- medição durante a partida: jogo + ping ----
+    measure: dict[str, Any] = {"running": False, "samples": [],
+                               "sent": 0, "game": None, "started": 0.0}
+    measure_label = tk.Label(
+        frame, text="Medição durante a partida: clique em Iniciar, "
+                    "jogue normalmente e finalize ao voltar. "
+                    "Detectamos o jogo e medimos o ping.",
+        font=("Segoe UI", 9, "bold"), fg=FG, bg=BG, wraplength=660,
+        justify="left")
+    measure_label.pack(anchor="w", padx=6, pady=(4, 2))
+    measure_bar = tk.Frame(frame, bg=BG)
+    measure_bar.pack(anchor="w", padx=2, pady=2)
+
+    def measure_tick() -> None:
+        if not measure["running"]:
+            return
+        exe = foreground_process_name()
+        if exe and game_display_name(exe):
+            measure["game"] = game_display_name(exe)
+        elif exe and not measure["game"] and exe.lower() not in (
+                "gsboost.exe", "explorer.exe"):
+            measure["game"] = exe
+        stats = ping_statistics(measure["samples"], measure["sent"])
+        elapsed = int(time.time() - measure["started"])
+        measure_label.config(text=(
+            f"● Medindo{': ' + measure['game'] if measure['game'] else ''}"
+            f" · {elapsed // 60:02d}:{elapsed % 60:02d}"
+            + (f" · ping médio {stats['media_ms']:.0f} ms"
+               f" · pior {stats['max_ms']:.0f} ms"
+               f" · perda {stats['perda_pct']}%"
+               if stats.get("respostas") else " · aguardando ping…")))
+        root.after(1000, measure_tick)
+
+    def measure_ping_loop() -> None:
+        while measure["running"]:
+            measure["sent"] += 1
+            output = run(["ping", "-n", "1", "-w", "1000", "1.1.1.1"],
+                         timeout=3)
+            samples = parse_ping_samples(output)
+            if samples:
+                measure["samples"].append(samples[0])
+            time.sleep(2)
+
+    def measure_start() -> None:
+        if measure["running"]:
+            return
+        measure.update(running=True, samples=[], sent=0, game=None,
+                       started=time.time())
+        threading.Thread(target=measure_ping_loop, daemon=True).start()
+        measure_tick()
+
+    def measure_stop() -> None:
+        if not measure["running"]:
+            return
+        measure["running"] = False
+        stats = ping_statistics(measure["samples"], measure["sent"])
+        verdict = measurement_verdict(
+            stats, measure["game"], time.time() - measure["started"])
+        measure_label.config(text=verdict)
+        log_event("MEDICAO", verdict)
+        refresh_admin_log()
+
+    btn(measure_bar, "▶ Iniciar medição", measure_start, primary=True)
+    btn(measure_bar, "■ Finalizar", measure_stop)
+
     bench_rounds: dict[str, list[dict]] = {"rounds": load_benchmarks()}
     bench_compare: dict[str, tuple[int, int] | None] = {"pair": None}
 

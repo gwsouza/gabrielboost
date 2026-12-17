@@ -84,6 +84,20 @@ def test_plano_nome_quebrado_pela_codificacao_do_console():
     assert not any("-duplicatescheme" in c for c in calls)
 
 
+def test_medicao_jogo_e_veredito():
+    from gabriel_boost import (game_display_name, measurement_verdict,
+                               ping_statistics)
+    assert game_display_name("cs2.exe") == "Counter-Strike 2"
+    assert game_display_name("League of Legends.exe") == "League of Legends"
+    assert game_display_name("notepad.exe") is None
+    stats = ping_statistics([10.0, 11.0, 10.0, 12.0], sent=4)
+    verdict = measurement_verdict(stats, "Counter-Strike 2", 1800)
+    assert "30 min" in verdict and "Counter-Strike 2" in verdict
+    assert "✅" in verdict
+    bad = ping_statistics([10.0, 90.0, 10.0], sent=10)
+    assert "⚠️" in measurement_verdict(bad, None, 600)
+
+
 def test_user_history_lines_linguagem_simples():
     from gabriel_boost import user_history_lines
     log = "\n".join([

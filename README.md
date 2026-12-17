@@ -764,3 +764,10 @@ benchmark, atualização), mais recentes primeiro, sem eventos
 internos. O botão "Diagnóstico completo do PC" saiu da Visão
 geral — dashboard/checklist/avisos já mostram o estado, e o
 diagnóstico detalhado continua na CLI (--scan).
+
+Medição durante a partida (v0.5.11, Benchmark): botão Iniciar
+detecta o jogo em primeiro plano (lista de jogos conhecidos ou o
+próprio .exe) e mede ping a cada ~2s em segundo plano; Finalizar
+mostra resumo com sinalização (estável/oscilações/instável) e
+registra no Histórico. FPS automático via PresentMon fica para
+uma próxima etapa.
