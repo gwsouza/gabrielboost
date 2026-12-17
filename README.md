@@ -740,3 +740,10 @@ Suavidade da janela (v0.5.11): maximizar/restaurar animado com
 ease-out (~140ms), minimizar pela animação nativa do Windows
 (ShowWindow SW_MINIMIZE) e redimensionar arrastando com coalescência
 de ~16ms — sem o salto seco que redesenhava tudo e bugava o visual.
+
+Discrição do admin (v0.5.11): cliente não vê menção à página de
+Administrador nem ao log dela — mensagens das páginas não citam o
+log, elevação do Windows virou "permissão do Windows" (chip,
+confirmações e textos), "Solicite sua key" fala em suporte, e os
+comandos de admin da CLI (--gerar-key*, --admin-log) saíram da
+ajuda (--help). Funções de admin seguem só na página Administrador.

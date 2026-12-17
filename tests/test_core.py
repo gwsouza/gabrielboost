@@ -746,7 +746,7 @@ def test_perfil_falha_admin_avisa_sem_travar(tmp_path, monkeypatch):
     assert [f["id"] for f in result["falhas"]] == [
         "usb_selective_suspend_off"]
     assert "parcial" in result["mensagem"]
-    assert "administrador" in result["mensagem"]
+    assert "permissão do Windows" in result["mensagem"]
     # os demais itens foram aplicados mesmo com a falha
     assert "game_mode" in result["aplicados"]
 

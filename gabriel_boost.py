@@ -1183,7 +1183,7 @@ def create_restore_point() -> str:
                 "-Command",
                 "Checkpoint-Computer -Description 'GS Boost' "
                 "-RestorePointType 'MODIFY_SETTINGS'"], timeout=120).strip() \
-        or "Ponto de restauração solicitado (verifique se o Windows aceitou; exige admin)."
+        or "Ponto de restauração solicitado (verifique se o Windows aceitou; exige permissão do Windows)."
 
 
 # ---------------------------------------------------------------------------
@@ -1760,7 +1760,7 @@ INPUT_LAG_EFFECTS = {
                        "mas tira a sensação de atraso na mira.",
     "usb_selective_suspend_off": "Mouse/teclado USB nunca dormem por "
                                  "economia de energia. Experimental, "
-                                 "exige admin e reinício.",
+                                 "exige permissão do Windows e reinício.",
     "power_plan": "CPU sem economia de energia: quadro mais consistente, "
                   "menos variação de frametime.",
 }
@@ -4248,8 +4248,8 @@ def max_performance_status_text(result: dict) -> str:
     if result.get("falhas"):
         ids = ", ".join(f["id"] for f in result["falhas"])
         return (f"⚡ Modo máxima performance: ATIVO (parcial — não deu "
-                f"para aplicar: {ids}; pode exigir executar como "
-                f"administrador). Reaplicado a cada abertura.")
+                f"para aplicar: {ids}; pode exigir permissão do "
+                f"Windows). Reaplicado a cada abertura.")
     return ("⚡ Modo máxima performance: ATIVO — reaplicado a cada "
             "abertura; os toggles servem para teste e voltam ao máximo "
             "ao reabrir o app.")
@@ -6012,7 +6012,7 @@ def theme_palette(theme: str) -> dict:
 DISCORD_INVITE_URL = ""
 
 DISCORD_NOT_CONFIGURED_MSG = ("Link do Discord ainda não configurado. "
-                              "Solicite sua key ao administrador do GS Boost.")
+                              "Solicite sua key ao suporte do GS Boost.")
 
 
 def _load_preferences() -> dict:
@@ -7213,8 +7213,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
         status.config(text=text[:110])
 
     def add_page_status(frame: tk.Frame, key: str) -> None:
-        box = rounded_box(frame, "Pronto. O detalhe de cada ação fica "
-                                 "no log do Administrador.")
+        box = rounded_box(frame, "Pronto.")
         page_status[key] = box
 
     def toggle_state(tweak_id: str, default: bool = False) -> bool:
@@ -7734,15 +7733,16 @@ def _launch_gui_once(theme_name: str) -> str | None:
         chips = [(f"evidência: {tweak.evidence}",
                   evidence_tone(tweak.evidence))]
         if tweak.needs_admin:
-            chips.append(("admin", "muted"))
+            chips.append(("permissão do Windows", "muted"))
         if tweak.needs_reboot:
             chips.append(("vale após reiniciar", "warn"))
         instance: dict[str, Any] = {}
 
         def on_change(enabled: bool) -> bool:
             if enabled and tweak.needs_admin and not messagebox.askyesno(
-                    APP_NAME, f"'{tweak.title}' exige executar o app como "
-                              "administrador. Continuar?"):
+                    APP_NAME, f"'{tweak.title}' exige permissão do "
+                              "Windows (executar como administrador). "
+                              "Continuar?"):
                 return False
             set_tweak(tweak.id, enabled)
             sync_toggles(tweak.id, enabled, source=instance.get("toggle"))
@@ -7756,7 +7756,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
                    + (" Vale após reiniciar o PC — configure tudo e "
                       "reinicie uma vez no final."
                       if tweak.needs_reboot else "")
-                   + " Detalhes no log do Administrador.")
+                   + "")
             page_message(key, msg)
             refresh_restart_banner()
             refresh_admin_log()
@@ -7852,7 +7852,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 instance["toggle"].redraw()
             page_message(key, f"{'Ligado' if enabled else 'Desligado'}: "
                               "plano de energia Desempenho Máximo. "
-                              "Detalhes no log do Administrador.")
+                              "")
             refresh_admin_log()
             notify_state_change()
             return True
@@ -7901,7 +7901,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
                              include_power_plan=False)
         page_message(key, f"Simulação concluída: {len(selected)} "
                           f"modificação(ões) selecionada(s), nada foi "
-                          f"alterado. Detalhes no log do Administrador.")
+                          f"alterado.")
         refresh_admin_log()
 
     def revert_all_feedback(key: str) -> None:
@@ -7913,7 +7913,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
         refresh_restart_banner()
         page_message(key, "Alterações revertidas pelo backup. Na próxima "
                           "abertura o Modo máxima performance reaplica o "
-                          "perfil. Detalhes no log do Administrador.")
+                          "perfil.")
         refresh_admin_log()
         notify_state_change()
 
@@ -8411,7 +8411,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             log_event("DIAGNOSTICO", json.dumps(info, ensure_ascii=False))
             page_message("geral", "Diagnóstico completo concluído: "
                                   f"monitor {info.get('monitor_hz') or '?'} Hz. "
-                                  "Detalhes no log do Administrador.")
+                                  "")
             refresh_admin_log()
 
         page_message("geral", "Rodando diagnóstico completo…")
@@ -8625,7 +8625,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
         text = cleanup_temp(dry_run=True)
         log_event("LIMPEZA_PREVIA", text)
         page_message("windows", text.splitlines()[0] +
-                     " Detalhes no log do Administrador.")
+                     "")
         refresh_admin_log()
 
     page_actions(frame, ids_windows, "windows", extra=lambda bar: btn(
@@ -8698,7 +8698,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 "inicializacao")
         page_message("inicializacao",
                      f"{len(entries)} app(s) de inicialização. "
-                     "Detalhes no log do Administrador.")
+                     "")
 
     def refresh_startup() -> None:
         page_message("inicializacao", "Lendo apps de inicialização…")
@@ -8871,7 +8871,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 if empty:
                     description = "Nada encontrado — já está limpo."
                 elif state == "admin":
-                    description = ("Requer administrador — rode o "
+                    description = ("Requer permissão do Windows — abra o "
                                    "GS Boost como administrador para "
                                    "incluir esta categoria.")
                 r.create_text(text_x, 36, anchor="w",
@@ -8885,16 +8885,16 @@ def _launch_gui_once(theme_name: str) -> str | None:
                               fill=FG if c["arquivos"] else MUTED,
                               font=("Segoe UI", 10, "bold"))
                 if c.get("admin") and not empty:
-                    _chip(r, w - 76, 34, "admin", pal, tone="warn")
+                    _chip(r, w - 76, 34, "permissão", pal, tone="warn")
 
             def toggle_row(_event=None, c=category) -> None:
                 if not cleanup_category_enabled(
                         c, clean_state["admin"]):
                     if c.get("admin") and c["arquivos"]:
                         page_message(
-                            "limpeza", "Categoria admin: rode o "
-                                       "GS Boost como administrador "
-                                       "para poder marcá-la.")
+                            "limpeza", "Esta categoria requer permissão do "
+                                       "Windows: abra o GS Boost como "
+                                       "administrador para marcá-la.")
                     return
                 clean_state["selected"] = cleanup_toggle_selection(
                     clean_state["selected"], c, clean_state["admin"])
@@ -8906,9 +8906,10 @@ def _launch_gui_once(theme_name: str) -> str | None:
             row.bind("<Button-1>", toggle_row)
         if not admin and any(c.get("admin") and c["arquivos"]
                              for c in scan):
-            rounded_box(clean_box, "Categorias com chip admin ficam "
-                                   "desmarcadas e desabilitadas: rode "
-                                   "o GS Boost como administrador para "
+            rounded_box(clean_box, "Categorias com chip permissão ficam "
+                                   "desmarcadas: abra o GS Boost com "
+                                   "permissão do Windows (botão direito "
+                                   "> Executar como administrador) para "
                                    "incluí-las.")
         update_clean_summary()
         page_message("limpeza", "Análise concluída — nada foi apagado "
@@ -8956,8 +8957,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
                          f"{report['arquivos']} arquivo(s) · "
                          f"{report['ignorados']} ignorado(s) "
                          "(em uso/recentes)")
-                page_message("limpeza", "Limpeza concluída. Detalhes no "
-                                        "log do Administrador.")
+                page_message("limpeza", "Limpeza concluída.")
             else:
                 page_message("limpeza", str(report))
             draw_circle()
@@ -8981,7 +8981,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
     ids_reg = category_page(
         "Registro", "registro",
         "Experimentos de registro: um de cada vez, com benchmark antes/depois. "
-        "Todos reversíveis pelo toggle ou pela página Administrador.")
+        "Todos reversíveis pelo próprio toggle.")
     page_actions(pages["Registro"], ids_reg, "registro")
 
     ids_mouse = category_page(
@@ -9175,7 +9175,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
              font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
                  anchor="w", padx=6, pady=(10, 2))
     tk.Label(frame, text="Trocar o DNS pode deixar a resolução de nomes "
-                         "mais rápida/estável. Exige administrador. "
+                         "mais rápida/estável. Exige permissão do Windows. "
                          "Automático volta para o DNS do provedor (DHCP).",
              font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=900,
              justify="left").pack(anchor="w", padx=6, pady=(0, 4))
@@ -9195,8 +9195,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
             return set_dns(adapter, choice)
 
         if not messagebox.askyesno(
-                APP_NAME, "Alterar o DNS exige executar o app como "
-                          "administrador. Continuar?"):
+                APP_NAME, "Alterar o DNS exige permissão do Windows "
+                          "(executar como administrador). Continuar?"):
             return
         page_message("rede", "Aplicando DNS…")
         run_async(work, lambda msg: (page_message("rede", str(msg)),
@@ -9921,7 +9921,7 @@ def main() -> int:
     parser.add_argument("--overview", action="store_true",
                         help="conexão atual e Hz do monitor (só informação)")
     parser.add_argument("--admin-log", action="store_true",
-                        help="mostra o log de comandos executados")
+                        help=argparse.SUPPRESS)
     parser.add_argument("--input-lag", action="store_true",
                         help="relatório limpo de input lag (estimativa + recomendações)")
     parser.add_argument("--rede", action="store_true",
@@ -9939,13 +9939,12 @@ def main() -> int:
     parser.add_argument("--licenca", action="store_true",
                         help="mostra o status da licença ativada")
     parser.add_argument("--gerar-segredo", action="store_true",
-                        help="cria ~/.gsboost-secret (segredo de assinatura)")
+                        help=argparse.SUPPRESS)
     parser.add_argument("--gerar-key-admin", action="store_true",
-                        help="gera a key admin permanente (exige segredo "
-                             "em GSBOOST_SECRET ou ~/.gsboost-secret)")
+                        help=argparse.SUPPRESS)
     parser.add_argument("--gerar-key", type=int, metavar="DIAS",
                         choices=list(KEY_DURATIONS),
-                        help="gera key de cliente (1, 7, 30 ou 365 dias)")
+                        help=argparse.SUPPRESS)
     try:
         args = parser.parse_args()
     except ValueError as exc:
