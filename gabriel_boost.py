@@ -7082,6 +7082,7 @@ def _splash_window(theme_name: str) -> bool:
 
     root, pal, custom_chrome = _compact_root(
         theme_name, APP_NAME, SPLASH_WINDOW_SIZE)
+    log_event("ABERTURA", f"splash janela criada tema={theme_name}")
     BG = pal["BG"]
     state = {"closed": False}
 
@@ -7098,6 +7099,7 @@ def _splash_window(theme_name: str) -> bool:
     loading.pack(pady=(18, 0))
     sequence = LoadingSequence(SPLASH_LOADING_STEPS)
     loading.start(sequence.start())
+    log_event("ABERTURA", "splash montada, iniciando etapas")
 
     finished = {"done": False}
 
