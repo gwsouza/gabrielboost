@@ -18,6 +18,70 @@ def test_parse_power_scheme_empty():
     assert parse_active_power_scheme("") is None
 
 
+# v0.5.7 — plano de energia sem duplicar a cada abertura
+# Bug real (17/12/2026): cada abertura do app criava uma cópia nova
+# do Desempenho Máximo; a lista do Gabriel tinha ~17 planos iguais.
+
+_LISTA_PLANOS = """Esquemas de Energia Existentes (* Ativo)
+----------------------------------------
+GUID do Esquema de Energia: 381b4222-f694-41f0-9685-ff5bb260df2e  (Equilibrado)
+GUID do Esquema de Energia: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (Alto desempenho)
+GUID do Esquema de Energia: aaaaaaaa-1111-2222-3333-444444444444  (Desempenho Máximo)
+GUID do Esquema de Energia: bbbbbbbb-1111-2222-3333-444444444444  (Desempenho Máximo) *
+GUID do Esquema de Energia: cccccccc-1111-2222-3333-444444444444  (Desempenho Máximo)
+"""
+
+
+def test_parse_power_schemes_pt():
+    from gabriel_boost import parse_power_schemes, ultimate_power_schemes
+    schemes = parse_power_schemes(_LISTA_PLANOS)
+    assert [s["nome"] for s in schemes] == [
+        "Equilibrado", "Alto desempenho", "Desempenho Máximo",
+        "Desempenho Máximo", "Desempenho Máximo"]
+    assert [s["ativo"] for s in schemes] == [False, False, False, True, False]
+    # Alto desempenho não entra na conta dos duplicados
+    assert len(ultimate_power_schemes(schemes)) == 3
+
+
+def test_ensure_ultimate_reusa_ativo_e_apaga_duplicados():
+    from gabriel_boost import ensure_ultimate_power_plan
+    calls = []
+
+    def fake_runner(cmd):
+        calls.append(cmd)
+        return _LISTA_PLANOS if cmd == ["powercfg", "/list"] else ""
+
+    guid, removed = ensure_ultimate_power_plan(runner=fake_runner)
+    assert guid == "bbbbbbbb-1111-2222-3333-444444444444"
+    assert removed == 2
+    assert not any("-duplicatescheme" in c for c in calls)
+    assert ["powercfg", "/setactive", guid] in calls
+    assert ["powercfg", "/delete",
+            "aaaaaaaa-1111-2222-3333-444444444444"] in calls
+    assert ["powercfg", "/delete",
+            "cccccccc-1111-2222-3333-444444444444"] in calls
+
+
+def test_ensure_ultimate_cria_so_quando_nao_existe():
+    from gabriel_boost import ensure_ultimate_power_plan
+    calls = []
+    novo = "dddddddd-1111-2222-3333-444444444444"
+
+    def fake_runner(cmd):
+        calls.append(cmd)
+        if cmd == ["powercfg", "/list"]:
+            return ("GUID do Esquema de Energia: "
+                    "381b4222-f694-41f0-9685-ff5bb260df2e  (Equilibrado) *\n")
+        if "-duplicatescheme" in cmd:
+            return f"GUID do Esquema de Energia: {novo}  (Desempenho Máximo)"
+        return ""
+
+    guid, removed = ensure_ultimate_power_plan(runner=fake_runner)
+    assert (guid, removed) == (novo, 0)
+    assert sum("-duplicatescheme" in c for c in calls) == 1
+    assert ["powercfg", "/setactive", novo] in calls
+
+
 def test_merge_backup_preserves_original():
     merged = merge_backup({"a": 1}, {"a": 99, "b": 2})
     assert merged == {"a": 1, "b": 2}
@@ -1378,10 +1442,10 @@ def test_lol_config_com_backup(tmp_path):
 # duas instâncias abertas, ambas na versão velha.
 # ---------------------------------------------------------------------------
 
-def test_version_0_5_6():
+def test_version_0_5_7():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.6"
-    assert is_newer(VERSION, "0.5.5")
+    assert VERSION == "0.5.7"
+    assert is_newer(VERSION, "0.5.6")
 
 
 def test_limpeza_categoria_vazia_e_limpo_sem_checkbox():

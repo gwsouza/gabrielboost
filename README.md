@@ -647,3 +647,13 @@ O script PowerShell virou apenas reserva, lançado com
 `DETACHED_PROCESS`. Quem está na v0.5.4/v0.5.5 precisa baixar a
 v0.5.6 manualmente uma vez, porque o lançador quebrado está na
 versão antiga; da v0.5.6 em diante o banner atualiza sozinho.
+
+### Correção v0.5.7 — plano de energia sem duplicar
+
+Cada abertura do app criava uma cópia nova do plano Desempenho
+Máximo (`powercfg -duplicatescheme` sem checar os existentes), e a
+lista de planos acumulava dezenas de cópias iguais. Agora o app lê
+`powercfg /list`, reutiliza um plano Desempenho Máximo já existente
+(o ativo, se houver), apaga as cópias duplicadas inativas criadas
+pelas versões antigas e só duplica o modelo do Windows se não
+existir nenhum plano. A quantidade removida aparece no log.

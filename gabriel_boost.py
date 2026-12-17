@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.6 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.7 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.6"
+VERSION = "0.5.7"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -356,6 +356,64 @@ def parse_active_power_scheme(output: str) -> str | None:
     """Extrai o GUID do `powercfg /getactivescheme` (qualquer idioma)."""
     m = GUID_RE.search(output or "")
     return m.group(0).lower() if m else None
+
+
+ULTIMATE_PLAN_NAMES = ("desempenho máximo", "desempenho maximo",
+                       "ultimate performance")
+
+
+def parse_power_schemes(output: str) -> list[dict]:
+    """Lê o `powercfg /list`: GUID, nome e se é o plano ativo (*).
+
+    Formato de cada linha (pt-BR/en-US):
+    ``GUID do Esquema de Energia: <guid>  (Desempenho Máximo) *``
+    """
+    schemes = []
+    for line in (output or "").splitlines():
+        m = GUID_RE.search(line)
+        if not m:
+            continue
+        name_match = re.search(r"\(([^)]*)\)", line[m.end():])
+        schemes.append({
+            "guid": m.group(0).lower(),
+            "nome": name_match.group(1).strip() if name_match else "",
+            "ativo": line.rstrip().endswith("*"),
+        })
+    return schemes
+
+
+def ultimate_power_schemes(schemes: list[dict]) -> list[dict]:
+    """Só os planos Desempenho Máximo/Ultimate (não o Alto desempenho)."""
+    return [s for s in schemes
+            if any(name in s["nome"].lower() for name in ULTIMATE_PLAN_NAMES)]
+
+
+def ensure_ultimate_power_plan(runner=None) -> tuple[str, int]:
+    """Ativa o Desempenho Máximo sem criar cópias a cada abertura.
+
+    Reutiliza um plano já existente (o ativo, se houver), apaga as
+    cópias duplicadas inativas que versões antigas criaram e só
+    duplica o modelo do Windows se não existir nenhum plano.
+    Retorna (guid_ativado, duplicados_removidos).
+    """
+    runner = runner or run
+    existing = ultimate_power_schemes(
+        parse_power_schemes(runner(["powercfg", "/list"])))
+    if existing:
+        chosen = next((s for s in existing if s["ativo"]), existing[0])
+        guid = chosen["guid"]
+    else:
+        out = runner(["powercfg", "-duplicatescheme",
+                      ULTIMATE_PERFORMANCE_GUID])
+        guid = parse_active_power_scheme(out) or ULTIMATE_PERFORMANCE_GUID
+        existing = [{"guid": guid, "nome": "", "ativo": False}]
+    runner(["powercfg", "/setactive", guid])
+    removed = 0
+    for scheme in existing:
+        if scheme["guid"] != guid:
+            runner(["powercfg", "/delete", scheme["guid"]])
+            removed += 1
+    return guid, removed
 
 
 def merge_backup(existing: dict, new_entries: dict) -> dict:
@@ -857,9 +915,10 @@ def apply_tweaks(selected_ids: set[str], dry_run: bool = False,
                    f"Desempenho Máximo (antes: {current_guid})")
         if not dry_run and IS_WINDOWS:
             new_entries["power_scheme_guid"] = current_guid
-            out = run(["powercfg", "-duplicatescheme", ULTIMATE_PERFORMANCE_GUID])
-            guid = parse_active_power_scheme(out) or ULTIMATE_PERFORMANCE_GUID
-            run(["powercfg", "/setactive", guid])
+            guid, removed = ensure_ultimate_power_plan()
+            if removed:
+                log.append(f"Planos Desempenho Máximo duplicados "
+                           f"removidos: {removed} (mantido {guid})")
 
     if not dry_run and IS_WINDOWS:
         backup = merge_backup(backup, new_entries)
