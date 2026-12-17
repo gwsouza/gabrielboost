@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.12 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.13 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.12"
+VERSION = "0.5.13"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -10054,6 +10054,15 @@ def _launch_gui_once(theme_name: str,
                 if preserved.get("page") in pages else "Visão geral")
     root.after(300, refresh_home)
     root.after(900, check_update_on_open)
+
+    def periodic_update_check() -> None:
+        # update "em tempo real" sem servidor: pergunta ao GitHub a
+        # cada 15 min com o app aberto; banner aparece sozinho
+        if not update_busy["busy"]:
+            check_update_on_open()
+        root.after(15 * 60 * 1000, periodic_update_check)
+
+    root.after(15 * 60 * 1000, periodic_update_check)
     log_event("APP_ABERTO",
               f"versao={VERSION} licenca={license_label(lic_status)}")
     root.mainloop()

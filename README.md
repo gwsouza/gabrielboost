@@ -784,3 +784,8 @@ legados por aplicativo no caminho certo; backup salvo antes das
 gravações e mantido em falha; DNS/plano verificados relendo o
 estado; benchmark compara o último par e sanitiza histórico;
 versão do manifesto validada por formato.
+
+### v0.5.13 — update aparece com o app aberto
+
+Checagem silenciosa a cada 15 minutos (manifesto no GitHub, sem
+servidor próprio): publicou release nova, o banner surge sozinho.
