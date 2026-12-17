@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.10 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.11 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.10"
+VERSION = "0.5.11"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -3791,6 +3791,19 @@ def startup_entries() -> list[dict]:
     return sorted(entries, key=lambda e: e["nome"].lower())
 
 
+STARTUP_SORT_MODES = ("ativados", "alfabetica")
+
+
+def sort_startup_entries(entries: list[dict], mode: str) -> list[dict]:
+    """Ordena a lista de inicialização: ativados primeiro (alfabético
+    dentro de cada grupo) ou só alfabética."""
+    if mode == "ativados":
+        return sorted(entries,
+                      key=lambda e: (not e["habilitado"],
+                                     e["nome"].lower()))
+    return sorted(entries, key=lambda e: e["nome"].lower())
+
+
 def set_startup_enabled(entry: dict, enabled: bool) -> str:
     """Liga/desliga um app de inicialização via StartupApproved.
 
@@ -5495,6 +5508,19 @@ class _GsButton:
 
     def resize(self, width: int) -> None:
         self.width = int(width)
+        self.canvas.configure(width=self.width)
+        self._draw()
+
+    def set_text(self, text: str) -> None:
+        import tkinter as tk
+        self.text = text
+        font = ("Segoe UI", self.font_size, "bold")
+        probe = tk.Canvas(self.canvas.master)
+        item = probe.create_text(0, 0, text=text, font=font)
+        bbox = probe.bbox(item)
+        probe.destroy()
+        text_w = (bbox[2] - bbox[0]) if bbox else len(text) * 8
+        self.width = text_w + 32
         self.canvas.configure(width=self.width)
         self._draw()
 
@@ -8750,15 +8776,44 @@ def _launch_gui_once(theme_name: str) -> str | None:
 
     # ---- Inicialização: apps que abrem com o Windows ----
     frame = scrollable_page("Inicialização")
-    tk.Label(frame, text="Inicialização", font=("Segoe UI", 16, "bold"),
-             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
-    tk.Label(frame, text="Programas que abrem junto com o Windows. "
+    header = tk.Frame(frame, bg=BG)
+    header.pack(fill="x", padx=6, pady=(4, 2))
+    header_text = tk.Frame(header, bg=BG)
+    header_text.pack(side="left", fill="x", expand=True)
+    tk.Label(header_text, text="Inicialização",
+             font=("Segoe UI", 16, "bold"), fg=FG, bg=BG).pack(anchor="w")
+    tk.Label(header_text, text="Programas que abrem junto com o Windows. "
                          "Desligar aqui não desinstala nada: usa a chave "
                          "oficial StartupApproved, igual ao Gerenciador "
                          "de Tarefas, e dá para religar quando quiser. "
                          "Menos coisa abrindo = boot e login mais leves.",
-             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=900,
-             justify="left").pack(anchor="w", padx=6, pady=(0, 8))
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=760,
+             justify="left").pack(anchor="w", pady=(0, 8))
+    startup_state: dict[str, Any] = {
+        "entries": [],
+        "sort": (_load_preferences().get("inicializacao_ordem")
+                 if _load_preferences().get("inicializacao_ordem")
+                 in STARTUP_SORT_MODES else "ativados"),
+    }
+    sort_bar = tk.Frame(header, bg=BG)
+    sort_bar.pack(side="right", anchor="ne", padx=(8, 0))
+
+    def sort_label() -> str:
+        return ("⇅ Ativados primeiro"
+                if startup_state["sort"] == "ativados"
+                else "⇅ Ordem alfabética")
+
+    def toggle_startup_sort() -> None:
+        startup_state["sort"] = (
+            "alfabetica" if startup_state["sort"] == "ativados"
+            else "ativados")
+        update_preferences(
+            lambda prefs: prefs.__setitem__(
+                "inicializacao_ordem", startup_state["sort"]))
+        sort_btn.set_text(sort_label())
+        render_startup(startup_state["entries"])
+
+    sort_btn = btn(sort_bar, sort_label(), toggle_startup_sort)
     startup_box = tk.Frame(frame, bg=BG)
     startup_box.pack(fill="x", padx=2)
 
@@ -8766,6 +8821,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
         if isinstance(entries, str):
             page_message("inicializacao", entries)
             return
+        startup_state["entries"] = list(entries)
+        entries = sort_startup_entries(entries, startup_state["sort"])
         for child in startup_box.winfo_children():
             child.destroy()
         if not entries:

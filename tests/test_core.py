@@ -84,6 +84,20 @@ def test_plano_nome_quebrado_pela_codificacao_do_console():
     assert not any("-duplicatescheme" in c for c in calls)
 
 
+def test_sort_startup_entries_ativados_e_alfabetica():
+    from gabriel_boost import sort_startup_entries
+    entries = [
+        {"nome": "Spotify", "habilitado": False},
+        {"nome": "Discord", "habilitado": True},
+        {"nome": "Steam", "habilitado": True},
+        {"nome": "Adobe", "habilitado": False},
+    ]
+    assert [e["nome"] for e in sort_startup_entries(entries, "ativados")] == \
+        ["Discord", "Steam", "Adobe", "Spotify"]
+    assert [e["nome"] for e in sort_startup_entries(entries, "alfabetica")] == \
+        ["Adobe", "Discord", "Spotify", "Steam"]
+
+
 def test_ensure_ultimate_cria_so_quando_nao_existe():
     from gabriel_boost import ensure_ultimate_power_plan
     calls = []
@@ -1464,10 +1478,10 @@ def test_lol_config_com_backup(tmp_path):
 # duas instâncias abertas, ambas na versão velha.
 # ---------------------------------------------------------------------------
 
-def test_version_0_5_10():
+def test_version_0_5_11():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.10"
-    assert is_newer(VERSION, "0.5.9")
+    assert VERSION == "0.5.11"
+    assert is_newer(VERSION, "0.5.10")
 
 
 def test_limpeza_categoria_vazia_e_limpo_sem_checkbox():

@@ -720,3 +720,9 @@ invisível no stderr do exe windowed. Agora a splash tem limite de
 4s que força a abertura da janela principal, cada passo é
 protegido com registro do erro, e erros de callback da interface
 vão para o log (`ERRO_GUI`).
+
+### v0.5.11 — ordenação na Inicialização
+
+Botão no canto superior direito da página Inicialização alterna a
+lista entre "ativados primeiro" (alfabético dentro de cada grupo) e
+"ordem alfabética". A escolha fica salva nas preferências.
