@@ -84,6 +84,19 @@ def test_plano_nome_quebrado_pela_codificacao_do_console():
     assert not any("-duplicatescheme" in c for c in calls)
 
 
+def test_parse_backup_key_legado_jogo_e_manifesto():
+    from gabriel_boost import parse_backup_key, validate_manifest
+    import pytest
+    rv = parse_backup_key(
+        r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences\C:\Games\cs2.exe",
+        "GpuPreference=2;")
+    assert rv.path.endswith("UserGpuPreferences")
+    assert rv.name == r"C:\Games\cs2.exe"
+    with pytest.raises(ValueError):
+        validate_manifest({"version": "0.5.13/../../evil",
+                           "url": "https://x/y", "sha256": "a" * 64})
+
+
 def test_medicao_jogo_e_veredito():
     from gabriel_boost import (game_display_name, measurement_verdict,
                                ping_statistics)

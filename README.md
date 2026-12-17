@@ -776,3 +776,11 @@ uma próxima etapa.
 
 Alternar dark/white reabre a janela no mesmo lugar e na mesma
 página, sem splash: visualmente só a cor muda.
+
+Auditoria pré-0.5.12: troca de tema bloqueada durante download de
+update; medição com geração de sessão (sem threads vazadas);
+Inicialização atualiza estado/chip após toggle; reversão de
+legados por aplicativo no caminho certo; backup salvo antes das
+gravações e mantido em falha; DNS/plano verificados relendo o
+estado; benchmark compara o último par e sanitiza histórico;
+versão do manifesto validada por formato.

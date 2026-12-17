@@ -510,6 +510,15 @@ def parse_backup_key(key: str, original: Any = None) -> RegValue | None:
         reg_type = "SZ"
     else:
         reg_type = "DWORD"
+    # legados por aplicativo: o nome do valor é o caminho do .exe
+    # (contém barras) — UserGpuPreferences\C:\Games\cs2.exe
+    for marker in (r"DirectX\UserGpuPreferences",
+                   r"AppCompatFlags\Layers"):
+        if marker in key:
+            path, _, name = key.partition(marker + "\\")
+            hive = path.split("\\", 1)[0]
+            return RegValue(hive, path.split("\\", 1)[1] + marker,
+                            name, None, "SZ")
     return RegValue(parts[0], "\\".join(parts[1:-1]), parts[-1],
                     None, reg_type)
 
@@ -834,6 +843,8 @@ def user_history_lines(log_text: str, max_items: int = 100) -> list[str]:
         when = f"{day}/{month} {hour}"
         title = detail.split(" :: ", 1)[-1] if " :: " in detail else detail
         text = None
+        if title == "power_plan":
+            title = "Plano de energia Desempenho Máximo"
         if action == "TOGGLE_ON":
             text = f"Ligado: {title}"
         elif action == "TOGGLE_OFF":
@@ -870,7 +881,8 @@ def user_history_lines(log_text: str, max_items: int = 100) -> list[str]:
             text = detail
         elif action == "LICENCA_ATIVADA":
             text = "GS Boost ativado neste PC"
-        elif action == "PLANO_ENERGIA" and "removidos" in detail:
+        elif action == "PLANO_ENERGIA" and "removidos=" in detail \
+                and "removidos=0" not in detail:
             text = "Planos de energia duplicados removidos"
         elif action == "REINICIO_PENDENTE":
             text = "Reinicialização pendente para aplicar mudanças"
@@ -1110,6 +1122,7 @@ def apply_tweaks(selected_ids: set[str], dry_run: bool = False,
         return ["Este app aplica alterações apenas no Windows. Use --dry-run para simular."]
 
     new_entries: dict[str, Any] = {}
+    pending_writes: list[tuple[RegValue, Any]] = []
 
     for tweak in all_tweaks():
         if tweak.id not in selected_ids:
@@ -1125,7 +1138,18 @@ def apply_tweaks(selected_ids: set[str], dry_run: bool = False,
             log.append(f"[{'SIMULAÇÃO' if dry_run else 'APLICAR'}] {tweak.title}: "
                        f"{backup_key(rv)} = {effective!r} (antes: {current!r})")
             if not dry_run:
-                reg_write(rv, effective)
+                pending_writes.append((rv, effective))
+
+    if not dry_run and IS_WINDOWS and new_entries:
+        # backup ANTES de gravar: falha no meio não deixa alteração órfã
+        merge_and_save_backup(new_entries)
+        log.append(f"Backup salvo em {backup_file()}")
+    for rv, effective in pending_writes:
+        try:
+            reg_write(rv, effective)
+        except OSError as exc:
+            log.append(f"[FALHA] {backup_key(rv)}: {exc} "
+                       "(pode exigir permissão do Windows)")
 
     if not dry_run and IS_WINDOWS and "sticky_filter_keys_off" in selected_ids:
         # Registro sozinho não desliga o atalho na sessão: broadcast SPI.
@@ -1147,9 +1171,9 @@ def apply_tweaks(selected_ids: set[str], dry_run: bool = False,
                 log.append(f"Planos Desempenho Máximo duplicados "
                            f"removidos: {removed} (mantido {guid})")
 
-    if not dry_run and IS_WINDOWS and new_entries:
-        merge_and_save_backup(new_entries)
-        log.append(f"Backup salvo em {backup_file()}")
+    if not dry_run and IS_WINDOWS and "power_scheme_guid" in new_entries:
+        merge_and_save_backup(
+            {"power_scheme_guid": new_entries["power_scheme_guid"]})
     if not dry_run:
         for line in log:
             log_event("APLICAR", line)
@@ -1218,7 +1242,11 @@ def restore_all(dry_run: bool = False) -> list[str]:
         log.append(f"[{'SIMULAÇÃO' if dry_run else 'REVERTER'}] "
                    f"{key} -> {value!r}")
         if not dry_run and IS_WINDOWS:
-            reg_write(rv, value)
+            try:
+                reg_write(rv, value)
+            except OSError as exc:
+                log.append(f"[FALHA] {key}: {exc} — mantido no backup")
+                continue
         restored.append(key)
     if not dry_run and IS_WINDOWS and any(
             backup_key(v) in backup
@@ -2154,7 +2182,8 @@ def validate_manifest(data: Any) -> dict:
     version = str(data.get("version", "")).strip()
     url = str(data.get("url", "")).strip()
     sha = str(data.get("sha256", "")).strip().lower()
-    if not version or not url.startswith("https://"):
+    if not re.fullmatch(r"\d+(\.\d+){1,3}", version) \
+            or not url.startswith("https://"):
         raise ValueError("Manifesto sem versão ou sem URL https válida.")
     if not re.fullmatch(r"[0-9a-f]{64}", sha):
         raise ValueError("Manifesto sem SHA256 válido — atualização recusada por segurança.")
@@ -3944,6 +3973,13 @@ def set_dns(adapter: str, choice: str) -> str:
     out = run(["powershell", "-NoProfile", "-WindowStyle", "Hidden",
                "-Command", build_dns_command(adapter, choice)],
               timeout=30).strip()
+    expected = DNS_CHOICES[choice]
+    current = dns_status().get(adapter) or []
+    if expected and expected not in current:
+        log_event("DNS_FALHA", f"{adapter} -> {choice}: {out}")
+        return (f"Não consegui aplicar o DNS em '{adapter}' "
+                "(pode exigir permissão do Windows). Nada foi "
+                "registrado como alterado.")
     if choice == "automatico":
         # usuário escolheu o automático como estado atual: o DNS
         # antigo não volta num "Reverter tudo" futuro
@@ -3964,11 +4000,11 @@ def set_dns(adapter: str, choice: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _cleanup_definitions() -> list[dict]:
-    local = Path(os.environ.get("LOCALAPPDATA", ""))
-    program_data = Path(os.environ.get("ProgramData", ""))
+    local = Path(os.environ.get("LOCALAPPDATA") or r"C:\__gsboost_sem_pasta__")
+    program_data = Path(os.environ.get("ProgramData") or r"C:\__gsboost_sem_pasta__")
     windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
     system_drive = Path(os.environ.get("SystemDrive", "C:") + "\\")
-    temp_user = Path(os.environ.get("TEMP", ""))
+    temp_user = Path(os.environ.get("TEMP") or r"C:\__gsboost_sem_pasta__")
     return [
         {"id": "temp_usuario", "titulo": "Temporários do usuário",
          "descricao": "Arquivos temporários com mais de 24h (recentes "
@@ -4232,7 +4268,7 @@ def format_cleanup_scan(scan: list[dict]) -> str:
     total_mb = 0.0
     for category in scan:
         total_mb += category["mb"]
-        admin = " [admin]" if category.get("admin") else ""
+        admin = " [permissão]" if category.get("admin") else ""
         lines.append(f"- {category['titulo']}{admin}: "
                      f"{category['arquivos']} arquivo(s), "
                      f"{category['mb']:.1f} MB")
@@ -4294,7 +4330,12 @@ def set_power_plan(enabled: bool) -> list[str]:
                              "existe mais; usando o Equilibrado.")
                 original = BALANCED_GUID
             run(["powercfg", "/setactive", str(original)])
-            remove_backup_keys(["power_scheme_guid"])
+            active = parse_active_power_scheme(
+                run(["powercfg", "/getactivescheme"]))
+            if active and active.lower() == str(original).lower():
+                remove_backup_keys(["power_scheme_guid"])
+            else:
+                lines.append("[FALHA] plano não trocou; backup mantido")
         lines.append(f"[DESLIGAR] Plano de energia -> {original}")
     log_event("TOGGLE_ON" if enabled else "TOGGLE_OFF", "power_plan")
     for line in lines:
@@ -4543,8 +4584,22 @@ def parse_benchmark_entry(rotulo: str, fps: Any, low_1: Any,
 def load_benchmarks() -> list[dict]:
     try:
         data = json.loads(benchmark_file().read_text(encoding="utf-8"))
-        return [r for r in data if isinstance(r, dict)] \
-            if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
+        clean = []
+        for r in data:
+            if not isinstance(r, dict):
+                continue
+            fps = r.get("fps_medio")
+            if not isinstance(fps, (int, float)) or fps != fps \
+                    or fps in (float("inf"), float("-inf")) or fps <= 0:
+                continue
+            for key in ("low_1", "low_01"):
+                value = r.get(key)
+                if not isinstance(value, (int, float)) or value != value:
+                    r[key] = None
+            clean.append(r)
+        return clean
     except (ValueError, OSError):
         return []
 
@@ -7203,6 +7258,7 @@ def _launch_gui_once(theme_name: str,
     preserved = preserved or {}
     nav_state: dict[str, str | None] = {"active": "Visão geral",
                                         "hover": None}
+    update_busy = {"busy": False}
     lic_status = license_status()
     log_event("ABERTURA", f"montando janela principal versao={VERSION}")
     # Premissa do otimizador: máxima performance sempre ligada, garantida
@@ -7260,6 +7316,11 @@ def _launch_gui_once(theme_name: str,
         root.destroy()
 
     def toggle_theme() -> None:
+        if update_busy["busy"]:
+            messagebox.showinfo(
+                APP_NAME, "Aguarde a atualização terminar para "
+                          "trocar o tema.")
+            return
         # troca de tema sem "reiniciar": reabre a janela no mesmo
         # lugar e na mesma página, sem splash — só a cor muda
         new_theme = "white" if theme_name == "dark" else "dark"
@@ -8112,7 +8173,7 @@ def _launch_gui_once(theme_name: str,
     # Verificação silenciosa ao abrir; havendo versão nova, banner
     # discreto aqui no topo da Visão geral (não fica escondido no
     # Administrador). "Depois" dispensa só aquela versão.
-    update_state: dict[str, Any] = {"version": "", "busy": False,
+    update_state: dict[str, Any] = update_busy | {"version": "",
                                     "mode": ""}
     update_banner = tk.Frame(frame, bg=pal["ACCENT_SOFT"],
                              highlightthickness=1,
@@ -8174,7 +8235,7 @@ def _launch_gui_once(theme_name: str,
     def do_update_now() -> None:
         if update_state["busy"]:
             return
-        update_state["busy"] = True
+        update_state["busy"] = update_busy["busy"] = True
         update_now_button.config(state="disabled")
         update_later_button.config(state="disabled")
         update_banner_label.config(
@@ -8224,7 +8285,7 @@ def _launch_gui_once(theme_name: str,
             root.after(120, poll)
 
         def finish_update(result: dict) -> None:
-            update_state["busy"] = False
+            update_state["busy"] = update_busy["busy"] = False
             update_progress.pack_forget()
             update_banner_label.config(text=result["message"])
             status.config(text=result["message"][:110])
@@ -8587,7 +8648,8 @@ def _launch_gui_once(theme_name: str,
              justify="left").pack(anchor="w", padx=6, pady=(0, 6))
     # ---- medição durante a partida: jogo + ping ----
     measure: dict[str, Any] = {"running": False, "samples": [],
-                               "sent": 0, "game": None, "started": 0.0}
+                               "sent": 0, "game": None, "started": 0.0,
+                               "generation": 0}
     measure_label = tk.Label(
         frame, text="Medição durante a partida: clique em Iniciar, "
                     "jogue normalmente e finalize ao voltar. "
@@ -8598,15 +8660,12 @@ def _launch_gui_once(theme_name: str,
     measure_bar = tk.Frame(frame, bg=BG)
     measure_bar.pack(anchor="w", padx=2, pady=2)
 
-    def measure_tick() -> None:
-        if not measure["running"]:
+    def measure_tick(generation: int) -> None:
+        if not measure["running"] or generation != measure["generation"]:
             return
         exe = foreground_process_name()
         if exe and game_display_name(exe):
             measure["game"] = game_display_name(exe)
-        elif exe and not measure["game"] and exe.lower() not in (
-                "gsboost.exe", "explorer.exe"):
-            measure["game"] = exe
         stats = ping_statistics(measure["samples"], measure["sent"])
         elapsed = int(time.time() - measure["started"])
         measure_label.config(text=(
@@ -8616,13 +8675,15 @@ def _launch_gui_once(theme_name: str,
                f" · pior {stats['max_ms']:.0f} ms"
                f" · perda {stats['perda_pct']}%"
                if stats.get("respostas") else " · aguardando ping…")))
-        root.after(1000, measure_tick)
+        root.after(1000, measure_tick, generation)
 
-    def measure_ping_loop() -> None:
-        while measure["running"]:
-            measure["sent"] += 1
+    def measure_ping_loop(generation: int) -> None:
+        while measure["running"] and generation == measure["generation"]:
             output = run(["ping", "-n", "1", "-w", "1000", "1.1.1.1"],
                          timeout=3)
+            if generation != measure["generation"]:
+                return
+            measure["sent"] += 1
             samples = parse_ping_samples(output)
             if samples:
                 measure["samples"].append(samples[0])
@@ -8631,15 +8692,19 @@ def _launch_gui_once(theme_name: str,
     def measure_start() -> None:
         if measure["running"]:
             return
+        measure["generation"] += 1
+        generation = measure["generation"]
         measure.update(running=True, samples=[], sent=0, game=None,
                        started=time.time())
-        threading.Thread(target=measure_ping_loop, daemon=True).start()
-        measure_tick()
+        threading.Thread(target=measure_ping_loop, args=(generation,),
+                         daemon=True).start()
+        measure_tick(generation)
 
     def measure_stop() -> None:
         if not measure["running"]:
             return
         measure["running"] = False
+        measure["generation"] += 1
         stats = ping_statistics(measure["samples"], measure["sent"])
         verdict = measurement_verdict(
             stats, measure["game"], time.time() - measure["started"])
@@ -8739,7 +8804,8 @@ def _launch_gui_once(theme_name: str,
 
     def bench_add(round_data: dict) -> None:
         bench_rounds["rounds"] = add_benchmark_round(round_data)
-        bench_compare["pair"] = None
+        total = len(bench_rounds["rounds"])
+        bench_compare["pair"] = (total - 1, total) if total >= 2 else None
         refresh_benchmark(
             f"Rodada '{round_data['rotulo']}' registrada.")
         refresh_admin_log()
@@ -8868,6 +8934,12 @@ def _launch_gui_once(theme_name: str,
     startup_box = tk.Frame(frame, bg=BG)
     startup_box.pack(fill="x", padx=2)
 
+    def _startup_toggle(entry, enabled) -> str:
+        message = set_startup_enabled(entry, enabled)
+        entry["habilitado"] = enabled
+        root.after(50, lambda: render_startup(startup_state["entries"]))
+        return message
+
     def render_startup(entries) -> None:
         if isinstance(entries, str):
             page_message("inicializacao", entries)
@@ -8888,7 +8960,7 @@ def _launch_gui_once(theme_name: str,
                   else "desligado",
                   "warn" if entry["habilitado"] else "ok")],
                 entry["habilitado"],
-                lambda enabled, e=entry: set_startup_enabled(e, enabled),
+                lambda enabled, e=entry: _startup_toggle(e, enabled),
                 "inicializacao")
         page_message("inicializacao",
                      f"{len(entries)} app(s) de inicialização. "
