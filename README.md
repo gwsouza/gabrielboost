@@ -700,3 +700,13 @@ Python lê como cp1252, então "Desempenho Máximo" chegava como
 abertura criava outra cópia. Agora o nome é normalizado (sem
 acento, espaço ou caractere quebrado) antes de comparar, tanto na
 lista de planos quanto na detecção do plano ativo.
+
+### Correção v0.5.9 — abertura nunca trava em silêncio
+
+A v0.5.8 atualizou pelo banner (troca perfeita, registrada no
+update.log), mas a janela principal ficou preta e nenhum plano
+duplicado foi apagado. Agora: cada etapa da abertura é registrada
+no log (ABERTURA), o modo máxima performance aplica em segundo
+plano sem segurar a tela, cada comando de plano de energia tem
+timeout curto de 5s com falha registrada, e a limpeza de planos
+duplicados roda mesmo quando o plano já está ativo.

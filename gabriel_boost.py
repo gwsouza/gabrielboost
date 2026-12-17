@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.8 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.9 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.8"
+VERSION = "0.5.9"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -416,7 +416,9 @@ def ensure_ultimate_power_plan(runner=None) -> tuple[str, int]:
     duplica o modelo do Windows se não existir nenhum plano.
     Retorna (guid_ativado, duplicados_removidos).
     """
-    runner = runner or run
+    # Timeout curto por comando: um powercfg travado não pode segurar
+    # a abertura do app (tela preta em 17/12/2026, v0.5.8).
+    runner = runner or (lambda cmd: run(cmd, timeout=5))
     existing = ultimate_power_schemes(
         parse_power_schemes(runner(["powercfg", "/list"])))
     if existing:
@@ -431,8 +433,16 @@ def ensure_ultimate_power_plan(runner=None) -> tuple[str, int]:
     removed = 0
     for scheme in existing:
         if scheme["guid"] != guid:
-            runner(["powercfg", "/delete", scheme["guid"]])
-            removed += 1
+            out = runner(["powercfg", "/delete", scheme["guid"]])
+            if "(erro" in (out or ""):
+                log_event("PLANO_ENERGIA",
+                          f"não consegui apagar duplicado "
+                          f"{scheme['guid']}: {out.strip()[:200]}")
+            else:
+                removed += 1
+    if existing and len(existing) > 1:
+        log_event("PLANO_ENERGIA",
+                  f"duplicados removidos={removed} mantido={guid}")
     return guid, removed
 
 
@@ -4399,6 +4409,14 @@ def apply_max_performance_profile(
         return result
     tweak_applier = tweak_applier or set_tweak
     power_applier = power_applier or set_power_plan
+    if IS_WINDOWS and power_active is True and power_applier is set_power_plan:
+        # Plano já ativo: ainda assim limpa cópias duplicadas antigas
+        # (reutiliza o ativo, apaga as inativas). Sem isso a limpeza
+        # nunca rodava justamente quando o plano estava certo.
+        try:
+            ensure_ultimate_power_plan()
+        except Exception as exc:
+            log_event("PLANO_ENERGIA", f"limpeza de duplicados falhou: {exc}")
     for tweak_id in plan["aplicar"]:
         try:
             if tweak_id == "power_plan":
@@ -7057,6 +7075,7 @@ def launch_gui() -> None:
                                      "existente e saiu")
         return
     theme = load_theme()
+    log_event("ABERTURA", f"iniciando versao={VERSION}")
     while True:
         status = license_status()
         if not status.get("ativa"):
@@ -7067,10 +7086,12 @@ def launch_gui() -> None:
             if kind == "theme":
                 continue
             # ativou: cai para a splash e abre a principal
+        log_event("ABERTURA", "splash")
         if not _splash_window(theme):
             _clear_image_refs()
             return
         _clear_image_refs()
+        log_event("ABERTURA", "splash concluida, abrindo principal")
         restart_theme = _launch_gui_once(theme)
         _clear_image_refs()
         if not restart_theme:
@@ -7094,10 +7115,32 @@ def _launch_gui_once(theme_name: str) -> str | None:
     INPUT_BG = pal["INPUT_BG"]
     restart: dict[str, str | None] = {"theme": None}
     lic_status = license_status()
+    log_event("ABERTURA", f"montando janela principal versao={VERSION}")
     # Premissa do otimizador: máxima performance sempre ligada, garantida
-    # a cada abertura (antes de montar a tela, para os toggles já
-    # refletirem o perfil). Falha parcial vira aviso, nunca trava.
-    max_perf_result = apply_max_performance_profile()
+    # a cada abertura. Roda em segundo plano: aplicar tweaks/plano pode
+    # demorar (comandos externos) e nunca pode segurar a tela preta
+    # (bug real 17/12/2026, v0.5.8). O status na Visão geral atualiza
+    # quando termina.
+    max_perf_holder: dict[str, Any] = {"result": None}
+    max_perf_result = {
+        "ativo": True,
+        "mensagem": ("⚡ Modo máxima performance: aplicando em segundo "
+                     "plano… reaplicado a cada abertura."),
+    }
+
+    def _apply_max_perf_bg() -> None:
+        try:
+            max_perf_holder["result"] = apply_max_performance_profile()
+        except Exception as exc:  # nunca derruba a abertura
+            log_event("ABERTURA", f"maxima performance falhou: {exc}")
+            max_perf_holder["result"] = {
+                "ativo": False,
+                "mensagem": ("⚡ Modo máxima performance: não consegui "
+                             f"aplicar agora ({exc})."),
+            }
+
+    import threading
+    threading.Thread(target=_apply_max_perf_bg, daemon=True).start()
     # Cura o estado "registro certo, sessão errada": se o atalho de
     # acessibilidade já está desligado no registro (ex.: marcado numa
     # versão anterior, sem broadcast), sincroniza a sessão ao abrir.
@@ -8195,9 +8238,22 @@ def _launch_gui_once(theme_name: str) -> str | None:
                         fill=_blend_hex(ACCENT, "#ffffff", 0.25), outline="")
 
     progress.bind("<Configure>", draw_progress)
-    rounded_box(frame, max_perf_result["mensagem"],
-                fg=OK if max_perf_result.get("ativo") else pal["WARN"],
-                bold=True)
+    max_perf_box = rounded_box(
+        frame, max_perf_result["mensagem"],
+        fg=OK if max_perf_result.get("ativo") else pal["WARN"],
+        bold=True)
+
+    def _poll_max_perf() -> None:
+        result = max_perf_holder.get("result")
+        if result is None:
+            root.after(500, _poll_max_perf)
+            return
+        try:
+            max_perf_box.set_text(result["mensagem"])
+        except Exception:
+            pass
+
+    root.after(500, _poll_max_perf)
     # ---- dashboard de hardware: uso ao vivo + grade de cards ----
     tone_colors = {"ok": OK, "warn": pal["WARN"], "accent": ACCENT,
                    "muted": MUTED}
