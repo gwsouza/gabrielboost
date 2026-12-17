@@ -62,6 +62,28 @@ def test_ensure_ultimate_reusa_ativo_e_apaga_duplicados():
             "cccccccc-1111-2222-3333-444444444444"] in calls
 
 
+def test_plano_nome_quebrado_pela_codificacao_do_console():
+    # Bug real 17/12/2026: powercfg escreve em cp850, Python lê
+    # cp1252 e "Desempenho Máximo" chega como "Desempenho M\xa0ximo".
+    # A v0.5.7 não reconhecia plano nenhum e criava outra cópia.
+    from gabriel_boost import (ensure_ultimate_power_plan,
+                               is_ultimate_performance_output)
+    quebrado = _LISTA_PLANOS.replace("Máximo", "M\xa0ximo")
+    assert is_ultimate_performance_output(
+        "GUID do Esquema de Energia: bbbbbbbb-1111-2222-3333-"
+        "444444444444  (Desempenho M\xa0ximo)")
+    calls = []
+
+    def fake_runner(cmd):
+        calls.append(cmd)
+        return quebrado if cmd == ["powercfg", "/list"] else ""
+
+    guid, removed = ensure_ultimate_power_plan(runner=fake_runner)
+    assert guid == "bbbbbbbb-1111-2222-3333-444444444444"
+    assert removed == 2
+    assert not any("-duplicatescheme" in c for c in calls)
+
+
 def test_ensure_ultimate_cria_so_quando_nao_existe():
     from gabriel_boost import ensure_ultimate_power_plan
     calls = []
@@ -1442,10 +1464,10 @@ def test_lol_config_com_backup(tmp_path):
 # duas instâncias abertas, ambas na versão velha.
 # ---------------------------------------------------------------------------
 
-def test_version_0_5_7():
+def test_version_0_5_8():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.7"
-    assert is_newer(VERSION, "0.5.6")
+    assert VERSION == "0.5.8"
+    assert is_newer(VERSION, "0.5.7")
 
 
 def test_limpeza_categoria_vazia_e_limpo_sem_checkbox():

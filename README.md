@@ -690,3 +690,13 @@ energia (aplicar várias vezes acumulando lixo). Correções:
   rolagem de diálogo são podados; imagens da janela anterior são
   liberadas na troca de tema; cliques repetidos não disparam
   threads duplicadas (home, startup, BIOS, DNS, update, ativação).
+
+### Correção v0.5.8 — nome do plano quebrado pela codificação
+
+A limpeza de planos duplicados da v0.5.7 não funcionou no Windows
+real: o `powercfg` escreve na página de código OEM (cp850) e o
+Python lê como cp1252, então "Desempenho Máximo" chegava como
+"Desempenho M␣ximo" e nenhum plano existente era reconhecido — cada
+abertura criava outra cópia. Agora o nome é normalizado (sem
+acento, espaço ou caractere quebrado) antes de comparar, tanto na
+lista de planos quanto na detecção do plano ativo.

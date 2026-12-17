@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.7 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.8 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.7"
+VERSION = "0.5.8"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -362,6 +362,25 @@ ULTIMATE_PLAN_NAMES = ("desempenho máximo", "desempenho maximo",
                        "ultimate performance")
 
 
+def _normalize_plan_name(text: str) -> str:
+    """Nome do plano sem acento/espaço, imune à codificação do console.
+
+    O powercfg escreve na página de código OEM (cp850) e o Python lê
+    como cp1252: "Desempenho Máximo" chega como "Desempenho M\\xa0ximo"
+    (o á vira espaço não separável). Comparar o nome cru não achava
+    plano nenhum e cada abertura criava outra cópia (bug real
+    17/12/2026). Normalizando, "desempenhomximo" e
+    "desempenhomaximo" são aceitos.
+    """
+    import unicodedata
+    decomposed = unicodedata.normalize("NFKD", (text or "").lower())
+    return "".join(c for c in decomposed if c.isascii() and c.isalpha())
+
+
+ULTIMATE_PLAN_NAMES_NORM = ("desempenhomaximo", "desempenhomximo",
+                            "ultimateperformance")
+
+
 def parse_power_schemes(output: str) -> list[dict]:
     """Lê o `powercfg /list`: GUID, nome e se é o plano ativo (*).
 
@@ -385,7 +404,8 @@ def parse_power_schemes(output: str) -> list[dict]:
 def ultimate_power_schemes(schemes: list[dict]) -> list[dict]:
     """Só os planos Desempenho Máximo/Ultimate (não o Alto desempenho)."""
     return [s for s in schemes
-            if any(name in s["nome"].lower() for name in ULTIMATE_PLAN_NAMES)]
+            if any(name in _normalize_plan_name(s["nome"])
+                   for name in ULTIMATE_PLAN_NAMES_NORM)]
 
 
 def ensure_ultimate_power_plan(runner=None) -> tuple[str, int]:
@@ -2735,7 +2755,10 @@ def is_ultimate_performance_output(output: str) -> bool:
         return True
     # "Alto desempenho" (High performance) NÃO é o Desempenho Máximo:
     # contar como ativo fazia o máxima performance pular o plano.
-    return any(name in text for name in ULTIMATE_PLAN_NAMES)
+    # Nome normalizado: a saída do powercfg vem com o á quebrado
+    # pela codificação do console (ver _normalize_plan_name).
+    normalized = _normalize_plan_name(text)
+    return any(name in normalized for name in ULTIMATE_PLAN_NAMES_NORM)
 
 
 def power_plan_is_active() -> bool:
