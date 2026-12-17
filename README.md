@@ -791,3 +791,8 @@ Checagem silenciosa a cada 15 minutos (manifesto no GitHub, sem
 servidor próprio): publicou release nova, o banner surge sozinho.
 Splash removida: travava intermitente no Windows real mesmo com
 watchdog; o app abre direto na janela principal.
+
+### v0.5.14 — tema no lugar, janela leve
+
+Trocar dark/white remapeia as cores sem fechar a janela.
+Maximizar/restaurar direto (sem animação que redesenhava tudo).

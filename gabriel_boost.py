@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.13 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.14 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.13"
+VERSION = "0.5.14"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -6587,6 +6587,61 @@ def _add_resize_handles(root, pal: dict) -> None:
     root._gs_resize_handles = handles
 
 
+def recolor_tree(root, old_pal: dict, new_pal: dict) -> None:
+    """Troca o tema sem fechar a janela: remapeia as cores da paleta
+    em todos os widgets e itens de canvas já desenhados."""
+    mapping = {}
+    for key, old in old_pal.items():
+        new = new_pal.get(key)
+        if isinstance(old, str) and isinstance(new, str) and old != new:
+            mapping[old.lower()] = new
+    # cores derivadas da barra de título
+    for old_spec, new_spec in ((titlebar_spec("dark", "principal"),
+                                titlebar_spec("white", "principal")),):
+        for key in old_spec:
+            if isinstance(old_spec[key], str) and isinstance(
+                    new_spec.get(key), str):
+                mapping.setdefault(old_spec[key].lower(), new_spec[key])
+                mapping.setdefault(new_spec[key].lower(), old_spec[key])
+
+    def mapped(value):
+        return mapping.get(str(value).lower()) if value else None
+
+    def walk(widget):
+        for option in ("bg", "fg", "activebackground",
+                       "activeforeground", "highlightbackground",
+                       "insertbackground", "selectbackground",
+                       "selectforeground", "disabledforeground",
+                       "readonlybackground"):
+            try:
+                current = widget.cget(option)
+            except Exception:
+                continue
+            new = mapped(current)
+            if new:
+                try:
+                    widget.config(**{option: new})
+                except Exception:
+                    pass
+        if widget.winfo_class() == "Canvas":
+            for item in widget.find_all():
+                for option in ("fill", "outline"):
+                    try:
+                        current = widget.itemcget(item, option)
+                    except Exception:
+                        continue
+                    new = mapped(current)
+                    if new:
+                        try:
+                            widget.itemconfig(item, **{option: new})
+                        except Exception:
+                            pass
+        for child in widget.winfo_children():
+            walk(child)
+
+    walk(root)
+
+
 def _make_titlebar(root, theme_name: str, pal: dict, title: str,
                    kind: str, on_close, on_theme_toggle=None):
     """Barra de título própria no tema: ícone GS + título + (switch de
@@ -6643,12 +6698,12 @@ def _make_titlebar(root, theme_name: str, pal: dict, title: str,
     def toggle_maximize(_event=None) -> None:
         if state["maximized"]:
             if state["restore_geometry"]:
-                animate_geometry(state["restore_geometry"])
+                root.geometry(state["restore_geometry"])
             state["maximized"] = False
             buttons["maximizar"].config(text="▢")
         else:
             state["restore_geometry"] = root.geometry()
-            animate_geometry(maximized_geometry(_work_area(root)))
+            root.geometry(maximized_geometry(_work_area(root)))
             state["maximized"] = True
             buttons["maximizar"].config(text="❐")
 
@@ -7311,22 +7366,17 @@ def _launch_gui_once(theme_name: str,
             return
         root.destroy()
 
+    current_theme = {"name": theme_name}
+
     def toggle_theme() -> None:
-        if update_busy["busy"]:
-            messagebox.showinfo(
-                APP_NAME, "Aguarde a atualização terminar para "
-                          "trocar o tema.")
-            return
-        # troca de tema sem "reiniciar": reabre a janela no mesmo
-        # lugar e na mesma página, sem splash — só a cor muda
-        new_theme = "white" if theme_name == "dark" else "dark"
+        # troca de tema NO LUGAR: remapeia as cores, sem fechar nada
+        old_theme = current_theme["name"]
+        new_theme = "white" if old_theme == "dark" else "dark"
         save_theme(new_theme)
-        restart["theme"] = new_theme
-        restart["preserved"] = {
-            "geometry": root.geometry(),
-            "page": nav_state.get("active"),
-        }
-        root.destroy()
+        recolor_tree(root, theme_palette(old_theme),
+                     theme_palette(new_theme))
+        pal.update(theme_palette(new_theme))
+        current_theme["name"] = new_theme
 
     if custom_chrome:
         _make_titlebar(root, theme_name, pal, f"{APP_NAME} {VERSION}",
