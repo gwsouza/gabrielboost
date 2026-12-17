@@ -751,3 +751,9 @@ ajuda (--help). Funções de admin seguem só na página Administrador.
 Sem botão Simular (v0.5.11): toggle liga/desliga com backup e
 reversão; simulação era resquício do MVP. O --dry-run da CLI
 continua existindo para diagnóstico.
+
+Benchmark simplificado (v0.5.11): antes x depois guiado em 3
+passos, só FPS médio obrigatório (1% low opcional), botão
+"Comparar antes x depois" registra as duas rodadas e mostra a
+variação com o aviso de ruído. CSV virou opção avançada e o
+comparador de rodadas numeradas saiu.

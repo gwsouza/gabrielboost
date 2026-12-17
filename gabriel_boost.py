@@ -8415,11 +8415,14 @@ def _launch_gui_once(theme_name: str) -> str | None:
     frame = scrollable_page("Benchmark")
     tk.Label(frame, text="Benchmark", font=("Segoe UI", 16, "bold"),
              fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
-    tk.Label(frame, text="Registre rodadas (FPS médio, 1% low e 0.1% low) "
-                         "antes/depois de cada mudança, na mesma cena e "
-                         "configuração. Protocolo honesto: 3 rodadas de "
-                         "cada lado e mediana — diferença menor que ~2% "
-                         "pode ser só variação normal.",
+    tk.Label(frame, text="Descubra se uma otimização funcionou de "
+                         "verdade, em 3 passos:\n"
+                         "1. Jogue uma partida e anote o FPS médio.\n"
+                         "2. Ligue ou desligue UMA otimização no GS Boost.\n"
+                         "3. Jogue a mesma partida/cena e anote o FPS de novo.\n"
+                         "Preencha os dois números abaixo e clique em "
+                         "Comparar. Diferença menor que ~2% pode ser só "
+                         "variação normal do jogo.",
              font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
              justify="left").pack(anchor="w", padx=6, pady=(0, 6))
     bench_rounds: dict[str, list[dict]] = {"rounds": load_benchmarks()}
@@ -8428,10 +8431,10 @@ def _launch_gui_once(theme_name: str) -> str | None:
     form = tk.Frame(frame, bg=BG)
     form.pack(anchor="w", padx=2, pady=4)
     bench_entries: dict[str, _RoundedEntry] = {}
-    for label, key, width in (("Rótulo (ex.: antes/depois):", "rotulo", 18),
-                              ("FPS médio:", "fps", 8),
-                              ("1% low:", "low1", 8),
-                              ("0.1% low:", "low01", 8)):
+    for label, key, width in (("FPS antes:", "fps_antes", 8),
+                              ("FPS depois:", "fps_depois", 8),
+                              ("1% low antes (opcional):", "low1_antes", 8),
+                              ("1% low depois (opcional):", "low1_depois", 8)):
         tk.Label(form, text=label, font=("Segoe UI", 9, "bold"), fg=FG,
                  bg=BG).pack(side="left", padx=4)
         entry = _RoundedEntry(form, pal, width=width, bg=BG)
@@ -8465,8 +8468,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
         if not rounds:
             bench_chart.create_text(18, 110, anchor="nw", fill=MUTED,
                                     font=("Segoe UI", 10),
-                                    text="Nenhuma rodada ainda — adicione "
-                                         "manualmente ou importe um CSV.")
+                                    text="Nenhuma comparação ainda — preencha o FPS "
+                                         "antes e depois acima.")
             return
         baseline, max_height = 218, 140
         bars = benchmark_chart_layout(rounds, w - 56, max_height)
@@ -8503,8 +8506,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
             bench_summary.config(text=variation["leitura"])
         else:
             bench_summary.config(
-                text="Registre pelo menos 2 rodadas para ver a variação "
-                     "(ideal: 3 antes e 3 depois).")
+                text="Preencha o FPS antes e depois para ver a variação.")
         previous_status = status.cget("text")
         show("benchmark", format_benchmark_history(
             rounds, bench_compare["pair"]))
@@ -8518,14 +8520,21 @@ def _launch_gui_once(theme_name: str) -> str | None:
         refresh_admin_log()
 
     def bench_add_manual() -> None:
+        """Antes x depois guiado: registra as duas rodadas e compara."""
         try:
-            round_data = parse_benchmark_entry(
-                bench_entries["rotulo"].get(), bench_entries["fps"].get(),
-                bench_entries["low1"].get(), bench_entries["low01"].get())
+            antes = parse_benchmark_entry(
+                "antes", bench_entries["fps_antes"].get(),
+                bench_entries["low1_antes"].get(), "")
+            depois = parse_benchmark_entry(
+                "depois", bench_entries["fps_depois"].get(),
+                bench_entries["low1_depois"].get(), "")
         except ValueError as exc:
-            messagebox.showwarning(APP_NAME, str(exc))
+            messagebox.showwarning(
+                APP_NAME, "Preencha o FPS antes e o FPS depois "
+                          f"(só números). {exc}")
             return
-        bench_add(round_data)
+        add_benchmark_round(antes)
+        bench_add(depois)
 
     def bench_import_csv() -> None:
         from tkinter import filedialog
@@ -8541,7 +8550,7 @@ def _launch_gui_once(theme_name: str) -> str | None:
         except (OSError, ValueError) as exc:
             messagebox.showwarning(APP_NAME, f"Não consegui importar: {exc}")
             return
-        label = bench_entries["rotulo"].get().strip() or Path(path).stem
+        label = Path(path).stem
         bench_add({"rotulo": label, **stats})
 
     def bench_remove_last() -> None:
@@ -8568,39 +8577,10 @@ def _launch_gui_once(theme_name: str) -> str | None:
         refresh_admin_log()
 
     bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=4)
-    btn(bar, "Adicionar rodada", bench_add_manual, primary=True)
-    btn(bar, "Importar CSV (CapFrameX/PresentMon)", bench_import_csv)
+    btn(bar, "Comparar antes x depois", bench_add_manual, primary=True)
+    btn(bar, "Importar CSV (avançado)", bench_import_csv)
     btn(bar, "Remover última rodada", bench_remove_last)
     btn(bar, "Limpar histórico", bench_clear)
-    compare_bar = tk.Frame(frame, bg=BG)
-    compare_bar.pack(anchor="w", padx=2, pady=2)
-    tk.Label(compare_bar, text="Comparar rodada", font=("Segoe UI", 9),
-             fg=FG, bg=BG).pack(side="left", padx=4)
-    compare_a = _RoundedEntry(compare_bar, pal, width=5, bg=BG)
-    compare_a.pack(side="left", padx=2)
-    tk.Label(compare_bar, text="com a rodada", font=("Segoe UI", 9), fg=FG,
-             bg=BG).pack(side="left", padx=4)
-    compare_b = _RoundedEntry(compare_bar, pal, width=5, bg=BG)
-    compare_b.pack(side="left", padx=2)
-
-    def bench_compare_pair() -> None:
-        rounds = bench_rounds["rounds"]
-        try:
-            a, b = int(compare_a.get()), int(compare_b.get())
-            if not (1 <= a <= len(rounds) and 1 <= b <= len(rounds)
-                    and a != b):
-                raise ValueError
-        except ValueError:
-            messagebox.showwarning(
-                APP_NAME, "Informe dois números de rodada diferentes "
-                          "do histórico.")
-            return
-        bench_compare["pair"] = (a, b)
-        refresh_benchmark(f"Comparando rodada {a} com a {b}.")
-
-    btn(compare_bar, "Comparar", bench_compare_pair)
-    tk.Label(compare_bar, text="(vazio = primeira x última)",
-             font=("Segoe UI", 8), fg=MUTED, bg=BG).pack(side="left", padx=4)
     add_output(frame, "benchmark", height=10)
     bench_chart.bind("<Configure>", draw_benchmark_chart)
     root.after(400, refresh_benchmark)
