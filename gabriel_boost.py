@@ -5955,6 +5955,32 @@ def drag_geometry(width: int, height: int, start_x: int, start_y: int,
     return f"{width}x{height}+{start_x + dx}+{start_y + dy}"
 
 
+def parse_geometry(geometry: str) -> tuple[int, int, int, int] | None:
+    """'1020x720+100+50' -> (1020, 720, 100, 50). None se inválida."""
+    try:
+        size, x, y = geometry.split("+", 2) if geometry.count("+") >= 2 \
+            else (geometry, "0", "0")
+        width, height = size.split("x", 1)
+        return int(width), int(height), int(x), int(y)
+    except (ValueError, AttributeError):
+        return None
+
+
+def geometry_animation_frames(
+        start: tuple[int, int, int, int],
+        end: tuple[int, int, int, int],
+        steps: int = 12) -> list[str]:
+    """Quadros de geometria com easing (ease-out cúbico) para
+    maximizar/restaurar sem o salto seco que bugava o visual."""
+    frames = []
+    for i in range(1, steps + 1):
+        t = i / steps
+        eased = 1 - (1 - t) ** 3
+        values = [round(a + (b - a) * eased) for a, b in zip(start, end)]
+        frames.append(f"{values[0]}x{values[1]}+{values[2]}+{values[3]}")
+    return frames
+
+
 def preferences_file() -> Path:
     return app_data_dir() / "preferencias.json"
 
@@ -6258,6 +6284,15 @@ def _frameless(root) -> bool:
 
 def _minimize_window(root) -> None:
     if IS_WINDOWS:
+        # ShowWindow(SW_MINIMIZE) usa a animação nativa do Windows;
+        # iconify seco em janela sem moldura era o salto agressivo.
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.GetAncestor(root.winfo_id(), 2)
+            if hwnd and ctypes.windll.user32.ShowWindow(hwnd, 6):
+                return
+        except Exception:
+            pass
         try:
             if root.overrideredirect():
                 # iconify direto em janela sem moldura não minimiza no
@@ -6301,12 +6336,24 @@ def _add_resize_handles(root, pal: dict) -> None:
                            root.winfo_width(), root.winfo_height(),
                            root.winfo_x(), root.winfo_y())
 
+    pending: dict[str, Any] = {"geometry": None, "id": None}
+
+    def apply_pending() -> None:
+        pending["id"] = None
+        if pending["geometry"]:
+            root.geometry(pending["geometry"])
+            pending["geometry"] = None
+
     def do_resize(event) -> None:
+        # coalesce: aplica no máximo a cada ~16ms, sem redesenhar
+        # todos os canvas a cada pixel arrastado
         mode, x0, y0, w0, h0, win_x, win_y = root._gs_resize
         width = w0 + (event.x_root - x0) if "e" in mode else w0
         height = h0 + (event.y_root - y0) if "s" in mode else h0
         width, height = clamp_window_size(width, height)
-        root.geometry(f"{width}x{height}+{win_x}+{win_y}")
+        pending["geometry"] = f"{width}x{height}+{win_x}+{win_y}"
+        if pending["id"] is None:
+            pending["id"] = root.after(16, apply_pending)
 
     handles = []
     for mode, cursor, place in (
@@ -6353,15 +6400,43 @@ def _make_titlebar(root, theme_name: str, pal: dict, title: str,
     glyphs = {"minimizar": "─", "maximizar": "▢", "fechar": "✕"}
     buttons: dict[str, tk.Label] = {}
 
+    anim = {"id": None}
+
+    def animate_geometry(target: str) -> None:
+        """Maximizar/restaurar animado (~140ms, ease-out): o salto
+        seco redesenhava todos os canvas de uma vez e bugava."""
+        start = (root.winfo_width(), root.winfo_height(),
+                 root.winfo_x(), root.winfo_y())
+        end = parse_geometry(target)
+        if end is None or start == end:
+            root.geometry(target)
+            return
+        frames = geometry_animation_frames(start, end)
+        if anim["id"] is not None:
+            try:
+                root.after_cancel(anim["id"])
+            except Exception:
+                pass
+
+        def step(index: int = 0) -> None:
+            if index >= len(frames):
+                anim["id"] = None
+                root.geometry(target)
+                return
+            root.geometry(frames[index])
+            anim["id"] = root.after(12, step, index + 1)
+
+        step()
+
     def toggle_maximize(_event=None) -> None:
         if state["maximized"]:
             if state["restore_geometry"]:
-                root.geometry(state["restore_geometry"])
+                animate_geometry(state["restore_geometry"])
             state["maximized"] = False
             buttons["maximizar"].config(text="▢")
         else:
             state["restore_geometry"] = root.geometry()
-            root.geometry(maximized_geometry(_work_area(root)))
+            animate_geometry(maximized_geometry(_work_area(root)))
             state["maximized"] = True
             buttons["maximizar"].config(text="❐")
 

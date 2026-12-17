@@ -735,3 +735,8 @@ tela cheia) foram removidos, junto das referências no checklist,
 Input Lag e modo máxima performance. O GS Boost fica só com
 otimização geral do PC. Entradas antigas no backup continuam
 reversíveis pelo "Reverter tudo".
+
+Suavidade da janela (v0.5.11): maximizar/restaurar animado com
+ease-out (~140ms), minimizar pela animação nativa do Windows
+(ShowWindow SW_MINIMIZE) e redimensionar arrastando com coalescência
+de ~16ms — sem o salto seco que redesenhava tudo e bugava o visual.

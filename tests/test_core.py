@@ -84,6 +84,20 @@ def test_plano_nome_quebrado_pela_codificacao_do_console():
     assert not any("-duplicatescheme" in c for c in calls)
 
 
+def test_geometry_animation_frames_easing():
+    from gabriel_boost import geometry_animation_frames, parse_geometry
+    assert parse_geometry("1020x720+100+50") == (1020, 720, 100, 50)
+    assert parse_geometry("lixo") is None
+    frames = geometry_animation_frames((1020, 720, 100, 50),
+                                       (1920, 1040, 0, 0), steps=12)
+    assert len(frames) == 12
+    assert frames[-1] == "1920x1040+0+0"
+    widths = [parse_geometry(f)[0] for f in frames]
+    assert widths == sorted(widths)  # cresce monotonicamente
+    # ease-out: primeiro passo maior que o último
+    assert widths[0] - 1020 > widths[-1] - widths[-2]
+
+
 def test_sort_startup_entries_ativados_e_alfabetica():
     from gabriel_boost import sort_startup_entries
     entries = [
