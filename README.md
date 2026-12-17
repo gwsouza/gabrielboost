@@ -747,3 +747,7 @@ log, elevação do Windows virou "permissão do Windows" (chip,
 confirmações e textos), "Solicite sua key" fala em suporte, e os
 comandos de admin da CLI (--gerar-key*, --admin-log) saíram da
 ajuda (--help). Funções de admin seguem só na página Administrador.
+
+Sem botão Simular (v0.5.11): toggle liga/desliga com backup e
+reversão; simulação era resquício do MVP. O --dry-run da CLI
+continua existindo para diagnóstico.

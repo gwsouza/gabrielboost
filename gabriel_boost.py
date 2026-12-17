@@ -7895,15 +7895,6 @@ def _launch_gui_once(theme_name: str) -> str | None:
                 tweak_card(frame, tweak, key)
         return ids
 
-    def simulate_selected(ids: list[str], key: str) -> None:
-        selected = {i for i in ids if toggle_state(i)}
-        lines = apply_tweaks(selected, dry_run=True,
-                             include_power_plan=False)
-        page_message(key, f"Simulação concluída: {len(selected)} "
-                          f"modificação(ões) selecionada(s), nada foi "
-                          f"alterado.")
-        refresh_admin_log()
-
     def revert_all_feedback(key: str) -> None:
         if not messagebox.askyesno(APP_NAME, "Reverter todas as "
                                              "alterações usando o backup?"):
@@ -7922,8 +7913,6 @@ def _launch_gui_once(theme_name: str) -> str | None:
         """Ações sem painel tipo cmd: feedback curto na própria página."""
         bar = tk.Frame(frame, bg=BG)
         bar.pack(anchor="w", padx=2, pady=6)
-        btn(bar, "Simular selecionados (ON)",
-            lambda: simulate_selected(ids, key))
         btn(bar, "Reverter tudo (backup)",
             lambda: revert_all_feedback(key))
         if extra:
@@ -9217,8 +9206,6 @@ def _launch_gui_once(theme_name: str) -> str | None:
             ids_rede.append(tweak.id)
             tweak_card(frame, tweak, "rede")
     bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
-    btn(bar, "Simular selecionados (ON)",
-        lambda: simulate_selected(ids_rede, "rede"))
     btn(bar, "Reverter tudo (backup)",
         lambda: revert_all_feedback("rede"))
     add_page_status(frame, "rede")
