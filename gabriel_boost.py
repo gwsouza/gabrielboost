@@ -818,6 +818,67 @@ def read_admin_log(max_lines: int = 300) -> str:
     return "\n".join(text.splitlines()[-max_lines:])
 
 
+def user_history_lines(log_text: str, max_items: int = 100) -> list[str]:
+    """Histórico em linguagem simples para o usuário final (guia
+    Histórico): só ações que importam, sem jargão nem eventos
+    internos/de administração. Mais recentes primeiro."""
+    import re as _re
+    lines: list[str] = []
+    for raw in log_text.splitlines():
+        match = _re.match(r"\[(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})"
+                          r":\d{2}\] ([A-Z_]+)(?: :: (.*))?$", raw)
+        if not match:
+            continue
+        _y, month, day, hour, action, detail = match.groups()
+        detail = (detail or "").strip()
+        when = f"{day}/{month} {hour}"
+        title = detail.split(" :: ", 1)[-1] if " :: " in detail else detail
+        text = None
+        if action == "TOGGLE_ON":
+            text = f"Ligado: {title}"
+        elif action == "TOGGLE_OFF":
+            text = f"Desligado: {title}"
+        elif action == "INICIALIZACAO_ON":
+            text = f"Inicialização: {detail.split(' (')[0]} volta a abrir com o Windows"
+        elif action == "INICIALIZACAO_OFF":
+            text = f"Inicialização: {detail.split(' (')[0]} não abre mais com o Windows"
+        elif action == "LIMPEZA":
+            mb = _re.search(r"mb=([\d.]+)", detail)
+            files = _re.search(r"arquivos=(\d+)", detail)
+            text = ("Limpeza: "
+                    + (f"{float(mb.group(1)):.0f} MB liberados"
+                       if mb else "concluída")
+                    + (f" ({files.group(1)} arquivos)" if files else ""))
+        elif action == "REVERTER":
+            text = "Alterações revertidas pelo backup"
+        elif action == "DNS":
+            choice = detail.rsplit("->", 1)[-1].strip()
+            label = {"automatico": "automático (provedor)",
+                     "cloudflare": "1.1.1.1 (Cloudflare)",
+                     "google": "8.8.8.8 (Google)"}.get(choice, choice)
+            text = f"DNS alterado para {label}"
+        elif action == "UPDATE_DISPONIVEL":
+            text = f"Nova versão disponível: {detail}"
+        elif action == "UPDATE_BAIXADO":
+            text = f"Atualização baixada: {detail.split(' sha256')[0]}"
+        elif action == "BENCHMARK_ADD":
+            fps = _re.search(r"fps=([\d.]+)", detail)
+            label = detail.split(" fps=")[0]
+            text = (f"Benchmark ({label}): "
+                    + (f"{float(fps.group(1)):.0f} FPS" if fps else ""))
+        elif action == "LICENCA_ATIVADA":
+            text = "GS Boost ativado neste PC"
+        elif action == "PLANO_ENERGIA" and "removidos" in detail:
+            text = "Planos de energia duplicados removidos"
+        elif action == "REINICIO_PENDENTE":
+            text = "Reinicialização pendente para aplicar mudanças"
+        if text:
+            entry = f"{when} — {text}"
+            if not lines or lines[-1] != entry:
+                lines.append(entry)
+    return list(reversed(lines[-max_items:]))
+
+
 def load_backup() -> dict:
     f = backup_file()
     if f.exists():
@@ -4833,7 +4894,7 @@ def visible_pages(status: dict) -> list[str]:
     """Páginas da sidebar: Administrador só para key admin."""
     pages = ["Visão geral", "Benchmark", "Windows", "Inicialização",
              "Limpeza", "Registro", "Mouse",
-             "Rede", "BIOS", "Input Lag"]
+             "Rede", "BIOS", "Input Lag", "Histórico"]
     if status.get("ativa") and status.get("tipo") == "admin":
         pages.append("Administrador")
     return pages
@@ -5647,6 +5708,12 @@ def _draw_nav_icon(canvas, name: str, cx: int, cy: int, color: str) -> None:
                            capstyle="round")
         canvas.create_line(cx, cy, cx + 4, cy + 2, fill=color, width=w,
                            capstyle="round")
+    elif name == "Histórico":  # lista com relógio
+        canvas.create_line(cx - 7, cy - 6, cx + 7, cy - 6, fill=color, width=w, capstyle="round")
+        canvas.create_line(cx - 7, cy, cx + 3, cy, fill=color, width=w, capstyle="round")
+        canvas.create_line(cx - 7, cy + 6, cx + 3, cy + 6, fill=color, width=w, capstyle="round")
+        canvas.create_oval(cx + 2, cy + 1, cx + 9, cy + 8, outline=color, width=w)
+        canvas.create_line(cx + 5.5, cy + 4.5, cx + 5.5, cy + 2.5, fill=color, width=w, capstyle="round")
     elif name == "Administrador":  # cadeado
         canvas.create_arc(cx - 5, cy - 9, cx + 5, cy + 3, start=0,
                           extent=180, style="arc", outline=color, width=w)
@@ -8392,23 +8459,8 @@ def _launch_gui_once(theme_name: str) -> str | None:
             usage_state["started"] = True
             live_tick()
 
-    def do_full_diagnostic() -> None:
-        def done(info) -> None:
-            if isinstance(info, str):
-                page_message("geral", info)
-                return
-            log_event("DIAGNOSTICO", json.dumps(info, ensure_ascii=False))
-            page_message("geral", "Diagnóstico completo concluído: "
-                                  f"monitor {info.get('monitor_hz') or '?'} Hz. "
-                                  "")
-            refresh_admin_log()
-
-        page_message("geral", "Rodando diagnóstico completo…")
-        run_async(scan_system, done, key="diagnostico")
-
     bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
     btn(bar, "Atualizar informações", refresh_home, primary=True)
-    btn(bar, "Diagnóstico completo do PC", do_full_diagnostic)
     add_page_status(frame, "geral")
 
     # ---- Benchmark: rodadas, gráfico e variação (diagnóstico) ----
@@ -9502,6 +9554,28 @@ def _launch_gui_once(theme_name: str) -> str | None:
     add_output(frame, "lag", height=16)
     state_change_callbacks.append(refresh_input_lag)
     root.after(350, refresh_input_lag)
+
+    # ---- Histórico: alterações em linguagem simples (usuário final) ----
+    frame = scrollable_page("Histórico")
+    tk.Label(frame, text="Histórico", font=("Segoe UI", 16, "bold"),
+             fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
+    tk.Label(frame, text="Tudo que o GS Boost alterou neste PC, do mais "
+                         "recente para o mais antigo. Se algo não agradar, "
+                         "é só desligar o toggle correspondente ou usar "
+                         "\u201cReverter tudo\u201d numa das páginas.",
+             font=("Segoe UI", 9), fg=MUTED, bg=BG, wraplength=660,
+             justify="left").pack(anchor="w", padx=6, pady=(0, 6))
+    add_output(frame, "historico", height=22)
+
+    def refresh_history() -> None:
+        lines = user_history_lines(read_admin_log(max_lines=1000))
+        show("historico", "\n".join(lines) if lines else
+             "Nenhuma alteração registrada ainda. Ligue uma otimização "
+             "e ela aparece aqui.")
+
+    bar = tk.Frame(frame, bg=BG); bar.pack(anchor="w", padx=2, pady=6)
+    btn(bar, "Atualizar histórico", refresh_history, primary=True)
+    root.after(700, refresh_history)
 
     # ---- Administrador (só com key admin; clientes nem veem a página) ----
     if lic_status.get("tipo") == "admin":

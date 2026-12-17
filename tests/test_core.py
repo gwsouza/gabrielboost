@@ -84,6 +84,25 @@ def test_plano_nome_quebrado_pela_codificacao_do_console():
     assert not any("-duplicatescheme" in c for c in calls)
 
 
+def test_user_history_lines_linguagem_simples():
+    from gabriel_boost import user_history_lines
+    log = "\n".join([
+        "[2026-12-17 19:20:58] APP_ABERTO :: versao=0.5.7",
+        "[2026-12-17 19:21:00] TOGGLE_ON :: game_mode :: Game Mode ligado",
+        "[2026-12-17 19:22:07] LIMPEZA :: categorias=3 arquivos=1453 "
+        "mb=424.3 ignorados=1312",
+        "[2026-12-17 19:23:00] KEY_GERADA :: cliente 30 dias",
+        "[2026-12-17 19:24:00] DNS :: Ethernet -> cloudflare",
+        "[2026-12-17 19:25:00] DETALHE :: [APLICAR] algo interno",
+    ])
+    lines = user_history_lines(log)
+    assert lines[0] == "17/12 19:24 — DNS alterado para 1.1.1.1 (Cloudflare)"
+    assert "17/12 19:22 — Limpeza: 424 MB liberados (1453 arquivos)" in lines
+    assert "17/12 19:21 — Ligado: Game Mode ligado" in lines
+    assert not any("KEY" in l or "DETALHE" in l or "APP_ABERTO" in l
+                   for l in lines)
+
+
 def test_geometry_animation_frames_easing():
     from gabriel_boost import geometry_animation_frames, parse_geometry
     assert parse_geometry("1020x720+100+50") == (1020, 720, 100, 50)

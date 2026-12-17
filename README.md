@@ -757,3 +757,10 @@ passos, só FPS médio obrigatório (1% low opcional), botão
 "Comparar antes x depois" registra as duas rodadas e mostra a
 variação com o aviso de ruído. CSV virou opção avançada e o
 comparador de rodadas numeradas saiu.
+
+Guia Histórico (v0.5.11): alterações em linguagem simples para o
+usuário final (ligado/desligado, limpeza, DNS, inicialização,
+benchmark, atualização), mais recentes primeiro, sem eventos
+internos. O botão "Diagnóstico completo do PC" saiu da Visão
+geral — dashboard/checklist/avisos já mostram o estado, e o
+diagnóstico detalhado continua na CLI (--scan).
