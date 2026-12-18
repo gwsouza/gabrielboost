@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.22 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.23 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.22"
+VERSION = "0.5.23"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -3334,8 +3334,9 @@ def _embedded_sensor_temps() -> tuple[float | None, float | None]:
                 elif "Gpu" in str(hw.HardwareType):
                     gpu = max(gpu or 0, value)
         return cpu, gpu
-    except Exception:
+    except Exception as exc:
         _LHM_HANDLE["failed"] = True
+        log_event("SENSOR", f"embutido falhou: {exc!r}")
         return None, None
 
 
@@ -8894,8 +8895,8 @@ def _launch_gui_once(theme_name: str,
                 14, 50, anchor="w",
                 text=truncate_text(card["detalhe"],
                                    max(10, (w - 28) // 6)),
-                fill=ACCENT if is_temp else MUTED,
-                font=("Segoe UI", 10 if is_temp else 8,
+                fill=FG if is_temp else MUTED,
+                font=("Segoe UI", 9 if is_temp else 8,
                       "bold" if is_temp else "normal"))
         bar_y = h - 16
         _round_rect(canvas, 14, bar_y, w - 14, bar_y + 6, 3,
