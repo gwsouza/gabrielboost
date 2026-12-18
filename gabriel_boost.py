@@ -10586,6 +10586,8 @@ def _launch_gui_once(theme_name: str,
             btn(tabs_bar, rotulo,
                 lambda a=aba: (inbox_filter.update(aba=a),
                                refresh_inbox()))
+        btn(tabs_bar, "Atualizar mensagens",
+            lambda: refresh_inbox())
         inbox_box = tk.Frame(frame, bg=BG)
         inbox_box.pack(fill="x", padx=2)
 
@@ -10645,7 +10647,6 @@ def _launch_gui_once(theme_name: str,
                         prioridade=not i.get("prioridade")),
                         refresh_inbox()))
 
-        btn(frame, "Atualizar mensagens", refresh_inbox)
         refresh_inbox()
 
         refresh_admin_log()
