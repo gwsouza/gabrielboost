@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.24 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.25 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.24"
+VERSION = "0.5.25"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -3409,6 +3409,49 @@ def usage_tone(pct: float | None) -> str:
 
 def format_pct(pct: float | None) -> str:
     return "—" if pct is None else f"{pct:.0f}%"
+
+
+FEEDBACK_STATUSES = ("nao_lida", "lida", "resolvida")
+
+
+def feedback_path() -> Path:
+    return app_data_dir() / "mensagens.json"
+
+
+def load_feedback() -> list[dict]:
+    try:
+        data = json.loads(feedback_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_feedback(items: list[dict]) -> None:
+    feedback_path().parent.mkdir(parents=True, exist_ok=True)
+    feedback_path().write_text(json.dumps(items, ensure_ascii=False,
+                                          indent=2), encoding="utf-8")
+
+
+def add_feedback(nome: str, texto: str) -> dict:
+    nome, texto = nome.strip(), texto.strip()
+    if not nome or not texto:
+        raise ValueError("Informe seu nome e a mensagem.")
+    items = load_feedback()
+    item = {"id": int(time.time() * 1000), "nome": nome,
+            "texto": texto, "status": "nao_lida",
+            "prioridade": False,
+            "data": time.strftime("%d/%m/%Y %H:%M")}
+    items.append(item)
+    save_feedback(items)
+    return item
+
+
+def update_feedback(item_id: int, **changes) -> None:
+    items = load_feedback()
+    for item in items:
+        if item.get("id") == item_id:
+            item.update(changes)
+    save_feedback(items)
 
 
 def thermal_verdict(cpu_temp: float | None,
@@ -10500,11 +10543,99 @@ def _launch_gui_once(theme_name: str,
                           "Link do Discord limpo (botão mostra aviso).")
 
         btn(discord_bar, "Salvar link", do_save_discord)
+        tk.Label(frame, text="✉ Mensagens dos clientes",
+                 font=("Segoe UI", 12, "bold"), fg=FG, bg=BG).pack(
+                     anchor="w", padx=6, pady=(14, 4))
+        inbox_box = tk.Frame(frame, bg=BG)
+        inbox_box.pack(fill="x", padx=2)
+
+        def refresh_inbox() -> None:
+            for child in inbox_box.winfo_children():
+                child.destroy()
+            items = sorted(load_feedback(),
+                           key=lambda i: (not i.get("prioridade"),
+                                          i.get("status") == "resolvida",
+                                          -i.get("id", 0)))
+            if not items:
+                tk.Label(inbox_box, text="Nenhuma mensagem.",
+                         font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(
+                             anchor="w", padx=6)
+                return
+            labels = {"nao_lida": "🔴 não lida", "lida": "lida",
+                      "resolvida": "✅ resolvida"}
+            for item in items:
+                card = tk.Frame(inbox_box, bg=CARD)
+                card.pack(fill="x", pady=3, padx=2)
+                tk.Label(
+                    card,
+                    text=(f"{'⭐ ' if item.get('prioridade') else ''}"
+                          f"{item.get('nome')} · {item.get('data')} · "
+                          f"{labels.get(item.get('status'), '')}\n"
+                          f"{item.get('texto')}"),
+                    font=("Segoe UI", 9), fg=FG, bg=CARD,
+                    justify="left", wraplength=760).pack(
+                        anchor="w", padx=10, pady=6)
+                bar = tk.Frame(card, bg=CARD)
+                bar.pack(anchor="w", padx=8, pady=(0, 8))
+                btn(bar, "Marcar lida",
+                    lambda i=item: (update_feedback(i["id"],
+                                                    status="lida"),
+                                    refresh_inbox()))
+                btn(bar, "Resolvido",
+                    lambda i=item: (update_feedback(i["id"],
+                                                    status="resolvida"),
+                                    refresh_inbox()))
+                btn(bar, "⭐ Prioridade",
+                    lambda i=item: (update_feedback(
+                        i["id"],
+                        prioridade=not i.get("prioridade")),
+                        refresh_inbox()))
+
+        btn(frame, "Atualizar mensagens", refresh_inbox)
+        refresh_inbox()
         add_output(frame, "admin", height=10)
         refresh_admin_log()
 
     for name in visible_pages(lic_status):
         add_nav(name)
+
+    def open_feedback() -> None:
+        win = tk.Toplevel(root)
+        win.title("Fale conosco")
+        win.configure(bg=BG)
+        win.geometry("460x420")
+        win.transient(root)
+        top = tk.Frame(win, bg=BG); top.pack(fill="x", padx=16, pady=10)
+        tk.Label(top, text="Fale conosco", font=("Segoe UI", 14, "bold"),
+                 fg=FG, bg=BG).pack(side="left")
+        btn(top, "✕", win.destroy)
+        tk.Label(win, text="Seu nome", font=("Segoe UI", 9), fg=MUTED,
+                 bg=BG).pack(anchor="w", padx=16)
+        nome = tk.Entry(win, font=("Segoe UI", 10), bg=CARD, fg=FG,
+                        insertbackground=FG, relief="flat")
+        nome.pack(fill="x", padx=16, pady=4, ipady=6)
+        tk.Label(win, text="Sugestão ou problema", font=("Segoe UI", 9),
+                 fg=MUTED, bg=BG).pack(anchor="w", padx=16, pady=(8, 0))
+        texto = tk.Text(win, height=8, font=("Segoe UI", 10), bg=CARD,
+                        fg=FG, insertbackground=FG, relief="flat")
+        texto.pack(fill="both", expand=True, padx=16, pady=4)
+        bar = tk.Frame(win, bg=BG); bar.pack(fill="x", padx=16, pady=12)
+
+        def enviar() -> None:
+            try:
+                add_feedback(nome.get(), texto.get("1.0", "end"))
+            except ValueError as exc:
+                messagebox.showwarning(APP_NAME, str(exc), parent=win)
+                return
+            win.destroy()
+            messagebox.showinfo(APP_NAME, "Mensagem enviada. Obrigado!")
+
+        btn(bar, "ENVIAR", enviar, primary=True)
+        btn(bar, "Cancelar", win.destroy)
+
+    feedback_btn = _GsButton(sidebar, "✉  Fale conosco", open_feedback,
+                             pal, kind="secondary", width=180)
+    feedback_btn.pack(side="bottom", padx=16, pady=(0, 10))
     tk.Frame(sidebar, bg=pal["BORDER"], height=1).pack(
         side="bottom", fill="x", padx=16)
     tk.Label(sidebar, text="Sem tocar nos processos\ndos jogos · sem desativar\nantivírus",
