@@ -7923,6 +7923,14 @@ def _launch_gui_once(theme_name: str,
     tk.Label(sidebar, text="MENU", font=("Segoe UI", 8, "bold"),
              fg=pal["FAINT"], bg=SIDEBAR).pack(anchor="w", padx=18,
                                                pady=(16, 8))
+    nav_canvas = tk.Canvas(sidebar, bg=SIDEBAR, highlightthickness=0,
+                           yscrollincrement=24)
+    nav_canvas.pack(fill="both", expand=True)
+    nav_inner = tk.Frame(nav_canvas, bg=SIDEBAR)
+    nav_window = nav_canvas.create_window((0, 0), window=nav_inner,
+                                          anchor="nw", width=206)
+    nav_inner.bind("<Configure>", lambda _e: nav_canvas.configure(
+        scrollregion=nav_canvas.bbox("all")))
 
     content = tk.Frame(body, bg=BG)
     content.pack(side="left", fill="both", expand=True)
@@ -8092,7 +8100,7 @@ def _launch_gui_once(theme_name: str,
                                  "bold" if active else "normal"))
 
     def add_nav(name: str) -> None:
-        canvas = tk.Canvas(sidebar, width=176, height=42, bg=SIDEBAR,
+        canvas = tk.Canvas(nav_inner, width=176, height=42, bg=SIDEBAR,
                            highlightthickness=0, cursor="hand2")
         canvas.pack(padx=14, pady=2)
         nav_buttons[name] = canvas
@@ -8195,6 +8203,9 @@ def _launch_gui_once(theme_name: str,
 
     for _sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
         root.bind_all(_sequence, _on_mouse_wheel, add="+")
+
+    register_inner_scrollable(nav_canvas)
+    register_inner_scrollable(nav_inner, target=nav_canvas)
 
     def scrollable_page(name: str) -> tk.Frame:
         """Página com rolagem vertical (conteúdo mais alto que a janela)."""
