@@ -10638,7 +10638,6 @@ def _launch_gui_once(theme_name: str,
         btn(frame, "Atualizar mensagens", refresh_inbox)
         refresh_inbox()
 
-        add_output(frame, "admin", height=10)
         refresh_admin_log()
 
     for name in visible_pages(lic_status):
