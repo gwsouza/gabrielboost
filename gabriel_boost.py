@@ -6775,7 +6775,8 @@ def _theme_switch(parent, theme_name: str, pal: dict, on_toggle,
     bg = bg or pal["BG"]
     canvas = tk.Canvas(parent, width=58, height=30, bg=bg,
                        highlightthickness=0, cursor="hand2")
-    pos = {"value": theme_switch_position(theme_name), "busy": False}
+    pos = {"value": theme_switch_position(theme_name), "busy": False,
+           "theme": theme_name}
     label = ("Tema atual: white (claro). Clique para dark."
              if theme_name == "white" else
              "Tema atual: dark (escuro). Clique para white.")
@@ -6818,10 +6819,12 @@ def _theme_switch(parent, theme_name: str, pal: dict, on_toggle,
                                fill="#ffffff", outline="")
 
     def animate() -> None:
-        target = 1.0 - theme_switch_position(theme_name)
+        target = 1.0 - theme_switch_position(pos["theme"])
         pos["value"] += (target - pos["value"]) * 0.35
         if abs(pos["value"] - target) < 0.02:
             pos["value"] = target
+            pos["theme"] = "white" if pos["theme"] == "dark" else "dark"
+            pos["busy"] = False
             draw()
             canvas.after(60, on_toggle)
             return
