@@ -10564,9 +10564,6 @@ def _launch_gui_once(theme_name: str,
         tk.Label(frame, text="Mensagens",
                  font=("Segoe UI", 16, "bold"), fg=FG, bg=BG).pack(
                      anchor="w", padx=6, pady=(14, 4))
-        inbox_box = tk.Frame(frame, bg=BG)
-        inbox_box.pack(fill="x", padx=2)
-
         inbox_filter = {"aba": "todas"}
         tabs_bar = tk.Frame(frame, bg=BG)
         tabs_bar.pack(anchor="w", padx=2, pady=4)
@@ -10578,6 +10575,8 @@ def _launch_gui_once(theme_name: str,
             btn(tabs_bar, rotulo,
                 lambda a=aba: (inbox_filter.update(aba=a),
                                refresh_inbox()))
+        inbox_box = tk.Frame(frame, bg=BG)
+        inbox_box.pack(fill="x", padx=2)
 
         def refresh_inbox() -> None:
             for child in inbox_box.winfo_children():
