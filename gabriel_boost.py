@@ -3255,6 +3255,45 @@ def parse_cpu_temperature(raw: Any) -> float | None:
     return max(values) if values else None
 
 
+def parse_gpu_temperature(raw: Any) -> float | None:
+    """Temperatura de GPU (AMD/Intel/NVIDIA) de sensores LHM/OHM."""
+    values = []
+    rows = raw if isinstance(raw, list) else [raw] if raw else []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("Name", "")).lower()
+        if not any(k in name for k in ("gpu", "radeon", "rx ", "vega",
+                                       "arc", "geforce", "rtx", "gtx")):
+            continue
+        try:
+            value = float(row.get("Value"))
+        except (TypeError, ValueError):
+            continue
+        if 0 < value < 130:
+            values.append(value)
+    return max(values) if values else None
+
+
+def _lhm_temperature_sensors() -> Any:
+    for namespace in ("root\\LibreHardwareMonitor",
+                      "root\\OpenHardwareMonitor"):
+        output = run(["powershell", "-NoProfile", "-WindowStyle",
+                      "Hidden", "-Command",
+                      "Get-CimInstance -Namespace " + namespace +
+                      " -ClassName Sensor | Where-Object "
+                      "{$_.SensorType -eq 'Temperature'} | "
+                      "Select-Object Name,SensorType,Value | "
+                      "ConvertTo-Json -Compress"], timeout=8)
+        try:
+            data = json.loads(output)
+        except (ValueError, TypeError):
+            continue
+        if data:
+            return data
+    return None
+
+
 def cpu_temperature() -> float | None:
     """Temperatura da CPU via LibreHardwareMonitor/OpenHardwareMonitor.
 
@@ -3266,24 +3305,11 @@ def cpu_temperature() -> float | None:
     if now - _CPU_TEMP_CACHE["at"] < 10:
         return _CPU_TEMP_CACHE["value"]
     _CPU_TEMP_CACHE["at"] = now
-    for namespace in ("root\\LibreHardwareMonitor",
-                      "root\\OpenHardwareMonitor"):
-        output = run(["powershell", "-NoProfile", "-WindowStyle",
-                      "Hidden", "-Command",
-                      "Get-CimInstance -Namespace " + namespace +
-                      " -ClassName Sensor | Where-Object "
-                      "{$_.SensorType -eq 'Temperature'} | "
-                      "Select-Object Name,SensorType,Value | "
-                      "ConvertTo-Json -Compress"], timeout=8)
-        try:
-            value = parse_cpu_temperature(json.loads(output))
-        except (ValueError, TypeError):
-            value = None
-        if value is not None:
-            _CPU_TEMP_CACHE["value"] = value
-            return value
-    _CPU_TEMP_CACHE["value"] = None
-    return None
+    sensors = _lhm_temperature_sensors()
+    value = parse_cpu_temperature(sensors)
+    _CPU_TEMP_CACHE["value"] = value
+    _CPU_TEMP_CACHE["gpu"] = parse_gpu_temperature(sensors)
+    return value
 
 
 def live_usage() -> dict:
@@ -3297,9 +3323,12 @@ def live_usage() -> dict:
     cpu_pct = cpu_percent(_CPU_SAMPLE["previous"], current)
     _CPU_SAMPLE["previous"] = current
     gpu = query_nvidia_smi()
-    return {"cpu_pct": cpu_pct, "cpu_temp_c": cpu_temperature(),
+    cpu_temp = cpu_temperature()
+    return {"cpu_pct": cpu_pct, "cpu_temp_c": cpu_temp,
             "gpu_pct": gpu.get("util_pct"),
-            "gpu_temp_c": gpu.get("temp_c"),
+            "gpu_temp_c": gpu.get("temp_c")
+            if gpu.get("temp_c") is not None
+            else _CPU_TEMP_CACHE.get("gpu"),
             "gpu_mem_used_mb": gpu.get("mem_used_mb"),
             "gpu_mem_total_mb": gpu.get("mem_total_mb"),
             "memoria": memory_usage(),
