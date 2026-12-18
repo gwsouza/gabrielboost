@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.17 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.18 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.17"
+VERSION = "0.5.18"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -5575,11 +5575,6 @@ class _GsButton:
         canvas.delete("all")
         fill, fg, outline = self._colors()
         w, h = self.width, self.height
-        if self.kind == "primary" and self.state == "normal":
-            # leve brilho neon sob o primário
-            _round_rect(canvas, 1, 3, w - 1, h - 1, h // 2,
-                        fill=_blend_hex(self.pal["ACCENT"],
-                                        self.pal["BG"], 0.72), outline="")
         canvas.create_image(
             w / 2, (h - 2) / 2,
             image=_aa_rounded_rect_image(
@@ -6721,7 +6716,8 @@ def _aa_ring_image(size: int, radius: int, thickness: int,
     import math
 
     key = ("ring", size, radius, thickness, color, bg,
-           round(start_deg) % 360, round(extent_deg))
+           (round(start_deg) // 15 * 15) % 360,
+           round(extent_deg / 15) * 15)
     if key in _AA_CACHE:
         return _AA_CACHE[key]
     cc, cb = _hex_rgb(color), _hex_rgb(bg)
@@ -7601,6 +7597,32 @@ def _launch_gui_once(theme_name: str,
                 redraw()
             except Exception:
                 pass
+        # botões e toggles redesenham com a paleta nova
+        for ref in list(_GsButton._instances):
+            button = ref()
+            if button is not None:
+                try:
+                    button.canvas.configure(bg=pal["BG"])
+                    button._draw()
+                except Exception:
+                    pass
+        for instances in list(toggles.values()):
+            for toggle in instances:
+                try:
+                    toggle.redraw()
+                except Exception:
+                    pass
+        # canvas das páginas redesenham no Configure
+        def _configure_walk(widget):
+            if widget.winfo_class() == "Canvas":
+                try:
+                    widget.event_generate("<Configure>")
+                except Exception:
+                    pass
+            for child in widget.winfo_children():
+                _configure_walk(child)
+
+        root.after(50, lambda: _configure_walk(root))
 
     if custom_chrome:
         _make_titlebar(root, theme_name, pal, f"{APP_NAME} {VERSION}",
@@ -9312,9 +9334,9 @@ def _launch_gui_once(theme_name: str,
 
     def animate_circle() -> None:
         if clean_state["mode"] in ("scanning", "cleaning"):
-            clean_state["angle"] += 12
+            clean_state["angle"] += 18
             draw_circle()
-            root.after(50, animate_circle)
+            root.after(90, animate_circle)
 
     def update_clean_summary() -> None:
         scan = clean_state["scan"]
