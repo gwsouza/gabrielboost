@@ -820,3 +820,5 @@ de dados (nada ao lado do executável do cliente).
 Qualidade acima de leveza: trocar dark/white reconstrói a
 janela inteira na mesma página/posição/tamanho (maximizado
 preservado), sem splash e sem resíduo de cor.
+Temperatura da CPU na Visão geral via LibreHardwareMonitor/
+OpenHardwareMonitor (WMI) quando presentes; GPU via nvidia-smi.

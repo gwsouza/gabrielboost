@@ -3229,6 +3229,63 @@ def disk_usage_info(path: str | None = None) -> dict:
 _CPU_SAMPLE: dict[str, Any] = {"previous": None}
 
 
+_CPU_TEMP_CACHE: dict[str, Any] = {"value": None, "at": 0.0}
+
+
+def parse_cpu_temperature(raw: Any) -> float | None:
+    """Maior temperatura de CPU de sensores LHM/OHM (lista de dicts)."""
+    values = []
+    rows = raw if isinstance(raw, list) else [raw] if raw else []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("Name", "")).lower()
+        sensor_type = str(row.get("SensorType", "")).lower()
+        if sensor_type and sensor_type != "temperature":
+            continue
+        if not any(k in name for k in ("cpu", "core", "package", "tctl",
+                                       "tdie", "ryzen", "intel")):
+            continue
+        try:
+            value = float(row.get("Value"))
+        except (TypeError, ValueError):
+            continue
+        if 0 < value < 130:
+            values.append(value)
+    return max(values) if values else None
+
+
+def cpu_temperature() -> float | None:
+    """Temperatura da CPU via LibreHardwareMonitor/OpenHardwareMonitor.
+
+    HWMonitor não tem API pública; LHM/OHM expõem sensores por WMI
+    quando estão rodando. Sem eles, None (mostra "—"). Cache 10s."""
+    if not IS_WINDOWS:
+        return None
+    now = time.time()
+    if now - _CPU_TEMP_CACHE["at"] < 10:
+        return _CPU_TEMP_CACHE["value"]
+    _CPU_TEMP_CACHE["at"] = now
+    for namespace in ("root\\LibreHardwareMonitor",
+                      "root\\OpenHardwareMonitor"):
+        output = run(["powershell", "-NoProfile", "-WindowStyle",
+                      "Hidden", "-Command",
+                      "Get-CimInstance -Namespace " + namespace +
+                      " -ClassName Sensor | Where-Object "
+                      "{$_.SensorType -eq 'Temperature'} | "
+                      "Select-Object Name,SensorType,Value | "
+                      "ConvertTo-Json -Compress"], timeout=8)
+        try:
+            value = parse_cpu_temperature(json.loads(output))
+        except (ValueError, TypeError):
+            value = None
+        if value is not None:
+            _CPU_TEMP_CACHE["value"] = value
+            return value
+    _CPU_TEMP_CACHE["value"] = None
+    return None
+
+
 def live_usage() -> dict:
     """Foto do uso ao vivo para os cards do topo do dashboard.
 
@@ -3240,7 +3297,7 @@ def live_usage() -> dict:
     cpu_pct = cpu_percent(_CPU_SAMPLE["previous"], current)
     _CPU_SAMPLE["previous"] = current
     gpu = query_nvidia_smi()
-    return {"cpu_pct": cpu_pct,
+    return {"cpu_pct": cpu_pct, "cpu_temp_c": cpu_temperature(),
             "gpu_pct": gpu.get("util_pct"),
             "gpu_temp_c": gpu.get("temp_c"),
             "gpu_mem_used_mb": gpu.get("mem_used_mb"),
@@ -3291,7 +3348,8 @@ def usage_cards(usage: dict) -> list[dict]:
                    and disco.get("total_gb") else "")
     return [
         {"id": "cpu", "titulo": "CPU", "pct": usage.get("cpu_pct"),
-         "detalhe": ""},
+         "detalhe": (f"{usage['cpu_temp_c']:.0f} °C"
+                     if usage.get("cpu_temp_c") is not None else "")},
         {"id": "gpu", "titulo": "GPU", "pct": usage.get("gpu_pct"),
          "detalhe": gpu_detail},
         {"id": "memoria", "titulo": "Memória", "pct": memoria.get("pct"),
