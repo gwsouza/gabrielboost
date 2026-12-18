@@ -40,7 +40,7 @@ jobs:
           Invoke-WebRequest $asset.browser_download_url -OutFile lhm.zip
           Expand-Archive lhm.zip -DestinationPath lhm -Force
           New-Item -ItemType Directory -Force sensores | Out-Null
-          Copy-Item (Get-ChildItem lhm -Recurse -Filter "LibreHardwareMonitorLib.dll").FullName sensores/
+          Get-ChildItem lhm -Recurse -Filter "*.dll" | Copy-Item -Destination sensores/
           Get-ChildItem sensores
       - name: Compilar .exe (PyInstaller)
         run: |
