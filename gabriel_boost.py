@@ -3476,9 +3476,8 @@ def thermal_verdict(cpu_temp: float | None,
     temps = [t for t in (cpu_temp, gpu_temp) if t is not None]
     if not temps:
         return {"media": None, "nivel": "sem dados",
-                "texto": "Temperatura: sem sensor disponível. "
-                         "Instale o LibreHardwareMonitor para medir "
-                         "a CPU; a GPU NVIDIA já é medida."}
+                "texto": "Temperatura: sem sensor disponível "
+                         "neste PC."}
     media = sum(temps) / len(temps)
     dicas = []
     if cpu_temp is not None:
