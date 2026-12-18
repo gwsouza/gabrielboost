@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.21 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.22 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.21"
+VERSION = "0.5.22"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -3294,6 +3294,51 @@ def _lhm_temperature_sensors() -> Any:
     return None
 
 
+_LHM_HANDLE: dict[str, Any] = {"handle": None, "failed": False}
+
+
+def _embedded_sensor_temps() -> tuple[float | None, float | None]:
+    """CPU/GPU via LibreHardwareMonitorLib embutida (pythonnet)."""
+    if not IS_WINDOWS or _LHM_HANDLE["failed"]:
+        return None, None
+    try:
+        if _LHM_HANDLE["handle"] is None:
+            import clr  # pythonnet
+            base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+            dll = base / "sensores" / "LibreHardwareMonitorLib.dll"
+            if not dll.exists():
+                dll = Path(__file__).parent / "sensores" / dll.name
+            clr.AddReference(str(dll))
+            from LibreHardwareMonitor import Hardware
+            handle = Hardware.Computer()
+            handle.IsCpuEnabled = True
+            handle.IsGpuEnabled = True
+            handle.Open()
+            _LHM_HANDLE["handle"] = handle
+            _LHM_HANDLE["hardware"] = Hardware
+        handle = _LHM_HANDLE["handle"]
+        Hardware = _LHM_HANDLE["hardware"]
+        cpu = gpu = None
+        for hw in handle.Hardware:
+            hw.Update()
+            for sensor in hw.Sensors:
+                if sensor.SensorType != Hardware.SensorType.Temperature:
+                    continue
+                if sensor.Value is None:
+                    continue
+                value = float(sensor.Value)
+                if not 0 < value < 130:
+                    continue
+                if hw.HardwareType == Hardware.HardwareType.Cpu:
+                    cpu = max(cpu or 0, value)
+                elif "Gpu" in str(hw.HardwareType):
+                    gpu = max(gpu or 0, value)
+        return cpu, gpu
+    except Exception:
+        _LHM_HANDLE["failed"] = True
+        return None, None
+
+
 def cpu_temperature() -> float | None:
     """Temperatura da CPU via LibreHardwareMonitor/OpenHardwareMonitor.
 
@@ -3305,6 +3350,11 @@ def cpu_temperature() -> float | None:
     if now - _CPU_TEMP_CACHE["at"] < 10:
         return _CPU_TEMP_CACHE["value"]
     _CPU_TEMP_CACHE["at"] = now
+    embedded_cpu, embedded_gpu = _embedded_sensor_temps()
+    if embedded_cpu is not None or embedded_gpu is not None:
+        _CPU_TEMP_CACHE["value"] = embedded_cpu
+        _CPU_TEMP_CACHE["gpu"] = embedded_gpu
+        return embedded_cpu
     sensors = _lhm_temperature_sensors()
     value = parse_cpu_temperature(sensors)
     _CPU_TEMP_CACHE["value"] = value

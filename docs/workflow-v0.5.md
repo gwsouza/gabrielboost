@@ -81,10 +81,20 @@ jobs:
           }
           $escaped = $env:GSBOOST_SIGNING_SECRET.Replace('\', '\\').Replace('"', '\"')
           "SECRET = `"$escaped`"" | Out-File -Encoding utf8 _gsboost_secret.py
+      - name: Baixar sensor de temperatura (LibreHardwareMonitor)
+        shell: pwsh
+        run: |
+          $rel = Invoke-RestMethod "https://api.github.com/repos/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -like "LibreHardwareMonitor*.zip" } | Select-Object -First 1
+          Invoke-WebRequest $asset.browser_download_url -OutFile lhm.zip
+          Expand-Archive lhm.zip -DestinationPath lhm -Force
+          New-Item -ItemType Directory -Force sensores | Out-Null
+          Copy-Item (Get-ChildItem lhm -Recurse -Filter "LibreHardwareMonitorLib.dll").FullName sensores/
+          Get-ChildItem sensores
       - name: Compilar .exe (PyInstaller)
         run: |
-          pip install pyinstaller
-          pyinstaller --onefile --windowed --name GSBoost --icon assets/gsboost.ico --version-file version_info.txt --hidden-import _gsboost_secret gabriel_boost.py
+          pip install pyinstaller pythonnet
+          pyinstaller --onefile --windowed --name GSBoost --icon assets/gsboost.ico --version-file version_info.txt --hidden-import _gsboost_secret --hidden-import clr --add-data "sensores;sensores" gabriel_boost.py
       - name: Gerar manifesto de atualização (update.json)
         shell: pwsh
         run: |
