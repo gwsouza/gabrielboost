@@ -10193,12 +10193,12 @@ def _launch_gui_once(theme_name: str,
 
     def periodic_update_check() -> None:
         # update "em tempo real" sem servidor: pergunta ao GitHub a
-        # cada 15 min com o app aberto; banner aparece sozinho
+        # cada 1 min com o app aberto; banner aparece sozinho
         if not update_busy["busy"]:
             check_update_on_open()
-        root.after(15 * 60 * 1000, periodic_update_check)
+        root.after(60 * 1000, periodic_update_check)
 
-    root.after(15 * 60 * 1000, periodic_update_check)
+    root.after(60 * 1000, periodic_update_check)
     log_event("APP_ABERTO",
               f"versao={VERSION} licenca={license_label(lic_status)}")
     root.mainloop()
