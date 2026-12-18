@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.20 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.21 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.20"
+VERSION = "0.5.21"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -6791,7 +6791,7 @@ _AA_CACHE: dict = {}
 
 
 def _hex_rgb(hex_color: str) -> tuple[int, int, int]:
-    h = hex_color.lstrip("#")
+    h = (hex_color or "#000000").lstrip("#").ljust(6, "0")
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
@@ -8209,7 +8209,8 @@ def _launch_gui_once(theme_name: str,
                 x + w / 2, y + h / 2,
                 image=_aa_toggle_image(
                     self.pos, track, CARD,
-                    "" if on else pal["BORDER_STRONG"], pal["SHADOW"]),
+                    track if on else pal["BORDER_STRONG"],
+                    pal["SHADOW"]),
                 tags="toggle")
             c.create_text(x - 10, y + h // 2, anchor="e",
                           text="ON" if self.state else "OFF",
