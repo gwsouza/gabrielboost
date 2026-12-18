@@ -36,7 +36,7 @@ jobs:
         shell: pwsh
         run: |
           $rel = Invoke-RestMethod "https://api.github.com/repos/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest"
-          $asset = $rel.assets | Where-Object { $_.name -like "LibreHardwareMonitor*.zip" } | Select-Object -First 1
+          $asset = $rel.assets | Where-Object { $_.name -eq "LibreHardwareMonitor.zip" } | Select-Object -First 1
           Invoke-WebRequest $asset.browser_download_url -OutFile lhm.zip
           Expand-Archive lhm.zip -DestinationPath lhm -Force
           New-Item -ItemType Directory -Force sensores | Out-Null
