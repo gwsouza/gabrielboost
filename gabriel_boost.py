@@ -7928,7 +7928,7 @@ def _launch_gui_once(theme_name: str,
     nav_canvas.pack(fill="both", expand=True)
     nav_inner = tk.Frame(nav_canvas, bg=SIDEBAR)
     nav_window = nav_canvas.create_window((0, 0), window=nav_inner,
-                                          anchor="nw", width=206)
+                                          anchor="nw", width=208)
     nav_inner.bind("<Configure>", lambda _e: nav_canvas.configure(
         scrollregion=nav_canvas.bbox("all")))
 
@@ -8102,7 +8102,7 @@ def _launch_gui_once(theme_name: str,
     def add_nav(name: str) -> None:
         canvas = tk.Canvas(nav_inner, width=176, height=42, bg=SIDEBAR,
                            highlightthickness=0, cursor="hand2")
-        canvas.pack(padx=14, pady=2)
+        canvas.pack(padx=16, pady=2)
         nav_buttons[name] = canvas
         active, hover = nav_item_state(name, nav_state["active"],
                                        nav_state["hover"])
