@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.23 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.24 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.23"
+VERSION = "0.5.24"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -3308,6 +3308,8 @@ def _embedded_sensor_temps() -> tuple[float | None, float | None]:
             dll = base / "sensores" / "LibreHardwareMonitorLib.dll"
             if not dll.exists():
                 dll = Path(__file__).parent / "sensores" / dll.name
+            if str(dll.parent) not in sys.path:
+                sys.path.append(str(dll.parent))
             clr.AddReference(str(dll))
             from LibreHardwareMonitor import Hardware
             handle = Hardware.Computer()
