@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.19 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.20 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.19"
+VERSION = "0.5.20"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -6801,7 +6801,7 @@ def _aa_image(width: int, height: int, pixel) -> Any:
     pixel(x, y) recebe coordenadas na escala grande e devolve RGB."""
     import tkinter as tk
 
-    scale = 4
+    scale = 2
     rows = []
     for y in range(height):
         row = bytearray()
@@ -7635,6 +7635,7 @@ def _launch_gui_once(theme_name: str,
     na troca de tema — reabre no mesmo lugar/página, sem splash — ou
     (None, {}) ao fechar de vez."""
     import tkinter as tk
+    _AA_CACHE.clear()  # imagens pertencem ao Tk anterior
     from tkinter import messagebox
 
     pal = dict(theme_palette(theme_name))
