@@ -1468,10 +1468,10 @@ def test_limpeza_selecao_checkbox():
         "categorias": 0, "arquivos": 0, "mb": 0.0}
 
 
-def test_version_0_5_16():
+def test_version_0_5_17():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.16"
-    assert is_newer(VERSION, "0.5.15")
+    assert VERSION == "0.5.17"
+    assert is_newer(VERSION, "0.5.16")
 
 
 def test_limpeza_categoria_vazia_e_limpo_sem_checkbox():
@@ -1542,7 +1542,8 @@ def test_helper_script_espera_pid_e_cita_caminhos_com_espacos(tmp_path):
     # caminhos entre aspas simples do PowerShell, espaços seguros
     assert f"'{current}'" in script
     assert f"'{new}'" in script
-    assert f"'{current}.bak'" in script
+    assert "GSBoost.exe.bak" in script
+    assert f"'{current}.bak'" not in script  # nada ao lado do exe
     # espera o PID encerrar (não um timeout cego de 2s)
     assert "Get-Process -Id $TargetPid" in script
     assert "$TargetPid = 4242" in script
@@ -1562,7 +1563,9 @@ def test_helper_script_espera_pid_e_cita_caminhos_com_espacos(tmp_path):
     assert "d''Artagnan" in tricky
 
 
-def test_perform_update_swap_simulado_em_tmp(tmp_path):
+def test_perform_update_swap_simulado_em_tmp(tmp_path, monkeypatch):
+    import gabriel_boost as gb
+    monkeypatch.setattr(gb, "app_data_dir", lambda: tmp_path / "dados")
     from gabriel_boost import perform_update_swap
     current = tmp_path / "GSBoost.exe"
     new = tmp_path / "GSBoost.exe.new"
@@ -1571,7 +1574,9 @@ def test_perform_update_swap_simulado_em_tmp(tmp_path):
     logs = []
     assert perform_update_swap(current, new, log=logs.append) is True
     assert current.read_bytes() == b"versao-nova"
-    assert (tmp_path / "GSBoost.exe.bak").read_bytes() == b"versao-antiga"
+    from gabriel_boost import update_backup_path
+    assert update_backup_path(current).read_bytes() == b"versao-antiga"
+    assert not (tmp_path / "GSBoost.exe.bak").exists()
     assert not new.exists()
     assert logs  # cada passo registrado
 
@@ -1581,7 +1586,8 @@ def test_perform_update_swap_restaura_bak_em_falha(tmp_path):
     current = tmp_path / "GSBoost.exe"
     missing_new = tmp_path / "GSBoost.exe.new"  # não existe: troca falha
     current.write_bytes(b"versao-antiga")
-    assert perform_update_swap(current, missing_new) is False
+    assert perform_update_swap(current, missing_new, attempts=2,
+                               sleep=lambda _s: None) is False
     # versão anterior restaurada no lugar, nada perdido
     assert current.read_bytes() == b"versao-antiga"
 

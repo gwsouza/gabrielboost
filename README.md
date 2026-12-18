@@ -808,3 +808,9 @@ Variáveis locais da paleta atualizadas na troca (hover não
 repinta cor antiga); paleta copiada, sem corromper THEMES.
 Botão SCAN com disco antialiasing (supersampling), gradiente
 radial e brilho — sem serrilhado.
+
+### v0.5.17 — suavização geral, sem .bak no Desktop
+
+Botões, toggles e anel do SCAN com antialiasing; ícones
+redesenhados na troca de tema; backup da atualização na pasta
+de dados (nada ao lado do executável do cliente).

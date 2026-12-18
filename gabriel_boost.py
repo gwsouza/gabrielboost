@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.16 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.17 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.16"
+VERSION = "0.5.17"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -2298,7 +2298,7 @@ def build_update_helper_script(current_exe: Path, new_exe: Path, pid: int,
         "$ErrorActionPreference = 'Continue'",
         f"$Current = {_ps_quote(current_exe)}",
         f"$New = {_ps_quote(new_exe)}",
-        f"$Bak = {_ps_quote(str(current_exe) + '.bak')}",
+        f"$Bak = {_ps_quote(str(update_backup_path(current_exe)))}",
         f"$Log = {_ps_quote(log_path)}",
         f"$Flag = {_ps_quote(failure_flag)}",
         f"$TargetPid = {int(pid)}",
@@ -2398,15 +2398,22 @@ def move_with_retry(src: Path, dst: Path, attempts: int = 240,
     return False
 
 
+def update_backup_path(current_exe: Path) -> Path:
+    """Backup da versão anterior na pasta de dados, nunca ao lado do
+    executável (nada de .bak estranho no Desktop do cliente)."""
+    return app_data_dir() / "updates" / (Path(current_exe).name + ".bak")
+
+
 def perform_update_swap(current_exe: Path, new_exe: Path,
                         log: Any = None, attempts: int = 240,
                         sleep: Any = time.sleep) -> bool:
     """Sequência de troca do executável, executável/testável.
 
-    atual -> .bak, novo -> atual; se o segundo passo falhar, restaura
-    o .bak. Retorna True só se o novo ficou no lugar."""
+    atual -> backup (pasta de dados), novo -> atual; se o segundo
+    passo falhar, restaura o backup."""
     current_exe, new_exe = Path(current_exe), Path(new_exe)
-    bak = Path(str(current_exe) + ".bak")
+    bak = update_backup_path(current_exe)
+    bak.parent.mkdir(parents=True, exist_ok=True)
 
     def note(message: str) -> None:
         if log is not None:
@@ -2575,7 +2582,7 @@ def apply_update(current_exe: Path, new_exe: Path, pid: int,
     if current_exe.exists():
         relaunch_exe(current_exe)
     else:
-        bak = Path(str(current_exe) + ".bak")
+        bak = update_backup_path(current_exe)
         log_update(f"executável ausente após a troca; tentando {bak}")
         if bak.exists():
             relaunch_exe(bak)
@@ -5573,8 +5580,11 @@ class _GsButton:
             _round_rect(canvas, 1, 3, w - 1, h - 1, h // 2,
                         fill=_blend_hex(self.pal["ACCENT"],
                                         self.pal["BG"], 0.72), outline="")
-        _round_rect(canvas, 1, 1, w - 1, h - 3, (h - 4) // 2,
-                    fill=fill, outline=outline, width=1)
+        canvas.create_image(
+            w / 2, (h - 2) / 2,
+            image=_aa_rounded_rect_image(
+                max(2, w - 2), max(2, h - 4), (h - 4) // 2,
+                fill, self.pal["BG"], outline))
         canvas.create_text(w / 2, (h - 2) / 2, text=self.text, fill=fg,
                            font=("Segoe UI", self.font_size, "bold"))
 
@@ -6646,6 +6656,128 @@ def _aa_disc_image(size: int, inner: str, outer: str, bg: str):
     return tk.PhotoImage(data=data)
 
 
+_AA_CACHE: dict = {}
+
+
+def _hex_rgb(hex_color: str) -> tuple[int, int, int]:
+    h = hex_color.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _aa_image(width: int, height: int, pixel) -> Any:
+    """Imagem com antialiasing por supersampling 4x.
+
+    pixel(x, y) recebe coordenadas na escala grande e devolve RGB."""
+    import tkinter as tk
+
+    scale = 4
+    rows = []
+    for y in range(height):
+        row = bytearray()
+        for x in range(width):
+            acc = [0, 0, 0]
+            for sy in range(scale):
+                for sx in range(scale):
+                    color = pixel(x * scale + sx + 0.5,
+                                  y * scale + sy + 0.5, scale)
+                    for i in range(3):
+                        acc[i] += color[i]
+            n = scale * scale
+            row += bytes(acc[i] // n for i in range(3))
+        rows.append(bytes(row))
+    data = f"P6\n{width} {height}\n255\n".encode() + b"".join(rows)
+    return tk.PhotoImage(data=data)
+
+
+def _aa_rounded_rect_image(width: int, height: int, radius: int,
+                           fill: str, bg: str, outline: str = ""):
+    key = ("rr", width, height, radius, fill, bg, outline)
+    if key in _AA_CACHE:
+        return _AA_CACHE[key]
+    cf, cb = _hex_rgb(fill), _hex_rgb(bg)
+    co = _hex_rgb(outline) if outline else cf
+
+    def pixel(px, py, scale):
+        w, h, r = width * scale, height * scale, radius * scale
+        cx = min(max(px, r), w - r)
+        cy = min(max(py, r), h - r)
+        dist = ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5
+        if dist > r:
+            return cb
+        if outline and dist > r - scale:
+            return co
+        return cf
+
+    image = _aa_image(width, height, pixel)
+    _AA_CACHE[key] = image
+    _GS_IMAGE_REFS.append(image)
+    return image
+
+
+def _aa_ring_image(size: int, radius: int, thickness: int,
+                   color: str, bg: str, start_deg: float = 0,
+                   extent_deg: float = 360):
+    """Anel/arco suave (contorno animado do SCAN)."""
+    import math
+
+    key = ("ring", size, radius, thickness, color, bg,
+           round(start_deg) % 360, round(extent_deg))
+    if key in _AA_CACHE:
+        return _AA_CACHE[key]
+    cc, cb = _hex_rgb(color), _hex_rgb(bg)
+
+    def pixel(px, py, scale):
+        center = size * scale / 2
+        dx, dy = px - center, py - center
+        dist = (dx * dx + dy * dy) ** 0.5
+        if abs(dist - radius * scale) > thickness * scale / 2:
+            return cb
+        if abs(extent_deg) < 359:
+            angle = math.degrees(math.atan2(-dy, dx)) % 360
+            start = start_deg % 360
+            swept = (start - angle) % 360 if extent_deg < 0 else \
+                (angle - start) % 360
+            if swept > abs(extent_deg):
+                return cb
+        return cc
+
+    image = _aa_image(size, size, pixel)
+    _AA_CACHE[key] = image
+    _GS_IMAGE_REFS.append(image)
+    return image
+
+
+def _aa_toggle_image(pos: float, track: str, bg: str, border: str,
+                     shadow: str):
+    """Toggle inteiro suavizado: trilho pill + bolinha com sombra."""
+    width, height = 52, 32
+    key = ("toggle", round(pos, 2), track, bg, border, shadow)
+    if key in _AA_CACHE:
+        return _AA_CACHE[key]
+    ct, cb, cbd, cs = (_hex_rgb(track), _hex_rgb(bg),
+                       _hex_rgb(border), _hex_rgb(shadow))
+    knob_cx = 16 + pos * 20
+
+    def pixel(px, py, scale):
+        x, y = px / scale, py / scale
+        # bolinha
+        if (x - knob_cx) ** 2 + (y - 15) ** 2 <= 9 ** 2:
+            return (255, 255, 255)
+        if (x - knob_cx) ** 2 + (y - 17) ** 2 <= 9 ** 2:
+            return cs
+        # trilho
+        cx = min(max(x, 16), 36)
+        dist = ((x - cx) ** 2 + (y - 16) ** 2) ** 0.5
+        if dist <= 13:
+            return cbd if dist > 12 else ct
+        return cb
+
+    image = _aa_image(width, height, pixel)
+    _AA_CACHE[key] = image
+    _GS_IMAGE_REFS.append(image)
+    return image
+
+
 def recolor_tree(root, old_pal: dict, new_pal: dict) -> None:
     """Troca o tema sem fechar a janela: remapeia as cores da paleta
     em todos os widgets e itens de canvas já desenhados."""
@@ -7337,6 +7469,10 @@ def launch_gui() -> None:
         return
     theme = load_theme()
     preserved: dict[str, Any] = {}
+    try:
+        Path(str(Path(sys.executable)) + ".bak").unlink(missing_ok=True)
+    except OSError:
+        pass
     log_event("ABERTURA", f"iniciando versao={VERSION}")
     while True:
         status = license_status()
@@ -7457,7 +7593,14 @@ def _launch_gui_once(theme_name: str,
         BTN_BG, BTN_ACTIVE, OK = pal["BTN_BG"], pal["BTN_ACTIVE"], pal["OK"]
         INPUT_BG = pal["INPUT_BG"]
         current_theme["name"] = new_theme
-        refresh_nav()
+        # redesenha o que é canvas (ícones/cards/gráficos): remapear
+        # cores misturadas bagunçava os ícones
+        for redraw in (refresh_nav, render_usage, render_hw,
+                       draw_circle, refresh_benchmark):
+            try:
+                redraw()
+            except Exception:
+                pass
 
     if custom_chrome:
         _make_titlebar(root, theme_name, pal, f"{APP_NAME} {VERSION}",
@@ -7926,26 +8069,15 @@ def _launch_gui_once(theme_name: str,
             c.delete("toggle")
             x, y, w, h = self.x, self.y, self.W, self.H
             on = self.pos > 0.5
-            # brilho neon discreto quando ligado
-            if on:
-                _round_rect(c, x - 3, y - 3, x + w + 3, y + h + 3, 16,
-                            fill=_blend_hex(ACCENT, CARD, 0.78),
-                            outline="", tags="toggle")
             track = (_blend_hex(pal["OFF"], ACCENT, self.pos)
                      if self.pos not in (0.0, 1.0)
                      else (ACCENT if on else pal["OFF"]))
-            _round_rect(c, x, y, x + w, y + h, h // 2, fill=track,
-                        outline="" if on else pal["BORDER_STRONG"],
-                        width=1, tags="toggle")
-            # bolinha com sombra e anel
-            knob_x = x + 4 + self.pos * (w - h + 2)
-            c.create_oval(knob_x, y + 5, knob_x + h - 8, y + h - 2,
-                          fill=pal["SHADOW"], outline="", tags="toggle")
-            c.create_oval(knob_x, y + 4, knob_x + h - 8, y + h - 4,
-                          fill="#ffffff",
-                          outline=(_blend_hex("#ffffff", track, 0.25)
-                                   if on else pal["BORDER_STRONG"]),
-                          width=1, tags="toggle")
+            c.create_image(
+                x + w / 2, y + h / 2,
+                image=_aa_toggle_image(
+                    self.pos, track, CARD,
+                    "" if on else pal["BORDER_STRONG"], pal["SHADOW"]),
+                tags="toggle")
             c.create_text(x - 10, y + h // 2, anchor="e",
                           text="ON" if self.state else "OFF",
                           fill=ACCENT if self.state else pal["FAINT"],
@@ -9137,22 +9269,20 @@ def _launch_gui_once(theme_name: str,
         nothing_selected = mode == "results" and \
             not clean_state["selected"]
         # anel externo + arco de progresso/varredura
-        circle.create_oval(cx - 104, cy - 104, cx + 104, cy + 104,
-                           outline=pal["BORDER_STRONG"], width=2)
+        circle.create_image(cx, cy, image=_aa_ring_image(
+            224, 104, 2, pal["BORDER_STRONG"], BG))
         if mode in ("scanning", "cleaning"):
             start = clean_state["angle"] % 360
             extent = -300 if mode == "scanning" else \
                 -max(8, 360 * clean_state["progress"])
-            circle.create_arc(cx - 104, cy - 104, cx + 104, cy + 104,
-                              start=start, extent=extent, style="arc",
-                              outline=ACCENT, width=6)
+            circle.create_image(cx, cy, image=_aa_ring_image(
+                224, 104, 6, ACCENT, BG, start, extent))
         elif mode in ("results", "done"):
-            circle.create_arc(cx - 104, cy - 104, cx + 104, cy + 104,
-                              start=90, extent=-359, style="arc",
-                              outline=OK if mode == "done" else
-                              (pal["BORDER_STRONG"] if nothing_selected
-                               else ACCENT),
-                              width=6)
+            circle.create_image(cx, cy, image=_aa_ring_image(
+                224, 104, 6,
+                OK if mode == "done" else
+                (pal["BORDER_STRONG"] if nothing_selected else ACCENT),
+                BG))
         disc_key = (nothing_selected, pal["BG"], pal["CARD"],
                     pal["ACCENT"])
         if clean_state.get("disc_key") != disc_key:
@@ -9160,9 +9290,9 @@ def _launch_gui_once(theme_name: str,
             clean_state["disc"] = _aa_disc_image(
                 176,
                 CARD if nothing_selected else
-                _blend_hex(CARD, ACCENT, 0.10),
+                _blend_hex(CARD, ACCENT, 0.06),
                 CARD if nothing_selected else
-                _blend_hex(CARD, ACCENT, 0.30),
+                _blend_hex(CARD, ACCENT, 0.22),
                 BG)
             _GS_IMAGE_REFS.append(clean_state["disc"])
         circle.create_image(cx, cy, image=clean_state["disc"])
