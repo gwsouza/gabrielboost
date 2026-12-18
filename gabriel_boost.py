@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.28 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.29 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.28"
+VERSION = "0.5.29"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -3346,8 +3346,9 @@ def _embedded_sensor_temps() -> tuple[float | None, float | None]:
             nomes = []
             for hw in todos:
                 for sensor in hw.Sensors:
-                    nomes.append(f"{hw.HardwareType}:{sensor.Name}="
-                                 f"{sensor.Value}")
+                    if sensor.SensorType == Hardware.SensorType.Temperature:
+                        nomes.append(f"{hw.HardwareType}:{sensor.Name}="
+                                     f"{sensor.Value}")
             log_event("SENSOR", "sem temp CPU; sensores="
                       + ";".join(nomes[:30]))
         return cpu, gpu
