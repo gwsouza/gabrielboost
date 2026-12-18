@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.18 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.19 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.18"
+VERSION = "0.5.19"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -6830,7 +6830,9 @@ def recolor_tree(root, old_pal: dict, new_pal: dict) -> None:
 
 
 def _make_titlebar(root, theme_name: str, pal: dict, title: str,
-                   kind: str, on_close, on_theme_toggle=None):
+                   kind: str, on_close, on_theme_toggle=None,
+                   maximized: bool = False,
+                   restore_geometry: str | None = None):
     """Barra de título própria no tema: ícone GS + título + (switch de
     tema) + minimizar/maximizar/fechar. Arrastar move a janela."""
     import tkinter as tk
@@ -6850,7 +6852,8 @@ def _make_titlebar(root, theme_name: str, pal: dict, title: str,
                            fg=spec["fg"], bg=spec["bg"])
     title_label.pack(side="left")
 
-    state = {"maximized": False, "restore_geometry": None}
+    state = {"maximized": maximized,
+             "restore_geometry": restore_geometry}
     glyphs = {"minimizar": "─", "maximizar": "▢", "fechar": "✕"}
     buttons: dict[str, tk.Label] = {}
 
@@ -7570,64 +7573,35 @@ def _launch_gui_once(theme_name: str,
     current_theme = {"name": theme_name}
 
     def toggle_theme() -> None:
-        # troca de tema NO LUGAR: remapeia as cores, sem fechar nada
-        nonlocal BG, SIDEBAR, CARD, CARD_EDGE, FG, MUTED
-        nonlocal ACCENT, ACCENT2, OFF, NAV_ACTIVE, NAV_HOVER
-        nonlocal OUTPUT_BG, OUTPUT_FG, BTN_BG, BTN_ACTIVE, OK, INPUT_BG
-        old_theme = current_theme["name"]
-        new_theme = "white" if old_theme == "dark" else "dark"
+        # qualidade acima de leveza (decisão do diretor): reconstrói
+        # a janela inteira no tema novo, mesma página/posição/tamanho,
+        # sem splash e sem resíduo de cor
+        if update_busy["busy"]:
+            messagebox.showinfo(
+                APP_NAME, "Aguarde a atualização terminar para "
+                          "trocar o tema.")
+            return
+        new_theme = "white" if current_theme["name"] == "dark" else "dark"
         save_theme(new_theme)
-        recolor_tree(root, theme_palette(old_theme),
-                     theme_palette(new_theme))
-        pal.update(theme_palette(new_theme))
-        BG, SIDEBAR, CARD, CARD_EDGE = (pal["BG"], pal["SIDEBAR"],
-                                        pal["CARD"], pal["CARD_EDGE"])
-        FG, MUTED = pal["FG"], pal["MUTED"]
-        ACCENT, ACCENT2, OFF = pal["ACCENT"], pal["ACCENT2"], pal["OFF"]
-        NAV_ACTIVE, NAV_HOVER = pal["NAV_ACTIVE"], pal["NAV_HOVER"]
-        OUTPUT_BG, OUTPUT_FG = pal["OUTPUT_BG"], pal["OUTPUT_FG"]
-        BTN_BG, BTN_ACTIVE, OK = pal["BTN_BG"], pal["BTN_ACTIVE"], pal["OK"]
-        INPUT_BG = pal["INPUT_BG"]
-        current_theme["name"] = new_theme
-        # redesenha o que é canvas (ícones/cards/gráficos): remapear
-        # cores misturadas bagunçava os ícones
-        for redraw in (refresh_nav, render_usage, render_hw,
-                       draw_circle, refresh_benchmark):
-            try:
-                redraw()
-            except Exception:
-                pass
-        # botões e toggles redesenham com a paleta nova
-        for ref in list(_GsButton._instances):
-            button = ref()
-            if button is not None:
-                try:
-                    button.canvas.configure(bg=pal["BG"])
-                    button._draw()
-                except Exception:
-                    pass
-        for instances in list(toggles.values()):
-            for toggle in instances:
-                try:
-                    toggle.redraw()
-                except Exception:
-                    pass
-        # canvas das páginas redesenham no Configure
-        def _configure_walk(widget):
-            if widget.winfo_class() == "Canvas":
-                try:
-                    widget.event_generate("<Configure>")
-                except Exception:
-                    pass
-            for child in widget.winfo_children():
-                _configure_walk(child)
-
-        root.after(50, lambda: _configure_walk(root))
+        restart["theme"] = new_theme
+        restart["preserved"] = {
+            "geometry": root.geometry(),
+            "page": nav_state.get("active"),
+            "restore_geometry": preserved.get("restore_geometry"),
+        }
+        root.destroy()
 
     if custom_chrome:
-        _make_titlebar(root, theme_name, pal, f"{APP_NAME} {VERSION}",
-                       "principal", request_close,
-                       on_theme_toggle=toggle_theme)
+        _preserved_geo = preserved.get("geometry") or ""
+        _max_geo = maximized_geometry(_work_area(root))
+        _make_titlebar(
+            root, theme_name, pal, f"{APP_NAME} {VERSION}",
+            "principal", request_close,
+            on_theme_toggle=toggle_theme,
+            maximized=bool(_preserved_geo)
+            and parse_geometry(_preserved_geo) == parse_geometry(_max_geo),
+            restore_geometry=preserved.get("restore_geometry")
+            or "1020x720")
     root.protocol("WM_DELETE_WINDOW", request_close)
 
     outputs: dict[str, tk.Text] = {}

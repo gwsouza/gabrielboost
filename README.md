@@ -814,3 +814,9 @@ radial e brilho — sem serrilhado.
 Botões, toggles e anel do SCAN com antialiasing; ícones
 redesenhados na troca de tema; backup da atualização na pasta
 de dados (nada ao lado do executável do cliente).
+
+### v0.5.19 — tema reconstrói a janela
+
+Qualidade acima de leveza: trocar dark/white reconstrói a
+janela inteira na mesma página/posição/tamanho (maximizado
+preservado), sem splash e sem resíduo de cor.
