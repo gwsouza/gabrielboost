@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.26 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.27 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.26"
+VERSION = "0.5.27"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -5292,7 +5292,7 @@ def visible_pages(status: dict) -> list[str]:
              "Limpeza", "Registro", "Mouse",
              "Rede", "BIOS", "Input Lag", "Histórico"]
     if status.get("ativa") and status.get("tipo") == "admin":
-        pages.extend(["Mensagens", "Administrador"])
+        pages.append("Administrador")
     return pages
 
 
@@ -10326,85 +10326,6 @@ def _launch_gui_once(theme_name: str,
     btn(bar, "Atualizar histórico", refresh_history, primary=True)
     root.after(700, refresh_history)
 
-    # ---- Mensagens (só admin) ----
-    if lic_status.get("tipo") == "admin":
-        frame = scrollable_page("Mensagens")
-        tk.Label(frame, text="Mensagens",
-                 font=("Segoe UI", 16, "bold"), fg=FG, bg=BG).pack(
-                     anchor="w", padx=6, pady=(14, 4))
-        inbox_box = tk.Frame(frame, bg=BG)
-        inbox_box.pack(fill="x", padx=2)
-
-        inbox_filter = {"aba": "prioridade"}
-        tabs_bar = tk.Frame(frame, bg=BG)
-        tabs_bar.pack(anchor="w", padx=2, pady=4)
-        for aba, rotulo in (("prioridade", "⭐ Prioridade"),
-                            ("nao_lida", "Não lido"),
-                            ("lida", "Lido"),
-                            ("resolvida", "Resolvido")):
-            btn(tabs_bar, rotulo,
-                lambda a=aba: (inbox_filter.update(aba=a),
-                               refresh_inbox()))
-
-        def refresh_inbox() -> None:
-            for child in inbox_box.winfo_children():
-                child.destroy()
-            aba = inbox_filter["aba"]
-            items = [i for i in load_feedback()
-                     if (i.get("prioridade") if aba == "prioridade"
-                         else i.get("status") == aba
-                         and not i.get("prioridade"))]
-            items = sorted(items,
-                           key=lambda i: (not i.get("prioridade"),
-                                          i.get("status") == "resolvida",
-                                          -i.get("id", 0)))
-            if not items:
-                tk.Label(inbox_box, text="Nenhuma mensagem.",
-                         font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(
-                             anchor="w", padx=6)
-                return
-            labels = {"nao_lida": "🔴 não lida", "lida": "lida",
-                      "resolvida": "✅ resolvida"}
-            for item in items:
-                card_bg = ("#3a3208" if item.get("prioridade") else
-                           "#0d3318" if item.get("status") == "resolvida"
-                           else CARD)
-                card = tk.Frame(inbox_box, bg=card_bg)
-                card.pack(fill="x", pady=3, padx=2)
-                tk.Label(
-                    card,
-                    text=(f"{'⭐ ' if item.get('prioridade') else ''}"
-                          f"{item.get('nome')} · {item.get('data')} · "
-                          f"{labels.get(item.get('status'), '')}\n"
-                          f"{item.get('texto')}"),
-                    font=("Segoe UI", 9),
-                    fg=MUTED if item.get("status") == "lida" else FG,
-                    bg=card_bg,
-                    justify="left", wraplength=760).pack(
-                        anchor="w", padx=10, pady=6)
-                bar = tk.Frame(card, bg=card_bg)
-                bar.pack(anchor="w", padx=8, pady=(0, 8))
-                btn(bar, "Não lido",
-                    lambda i=item: (update_feedback(i["id"],
-                                                    status="nao_lida"),
-                                    refresh_inbox()))
-                btn(bar, "Marcar lida",
-                    lambda i=item: (update_feedback(i["id"],
-                                                    status="lida"),
-                                    refresh_inbox()))
-                btn(bar, "Resolvido",
-                    lambda i=item: (update_feedback(i["id"],
-                                                    status="resolvida"),
-                                    refresh_inbox()))
-                btn(bar, "⭐ Prioridade",
-                    lambda i=item: (update_feedback(
-                        i["id"],
-                        prioridade=not i.get("prioridade")),
-                        refresh_inbox()))
-
-        btn(frame, "Atualizar mensagens", refresh_inbox)
-        refresh_inbox()
-
     # ---- Administrador (só com key admin; clientes nem veem a página) ----
     if lic_status.get("tipo") == "admin":
         frame = make_page("Administrador")
@@ -10622,6 +10543,85 @@ def _launch_gui_once(theme_name: str,
                           "Link do Discord limpo (botão mostra aviso).")
 
         btn(discord_bar, "Salvar link", do_save_discord)
+    # ---- Mensagens (só admin) ----
+    if True:
+        tk.Label(frame, text="Mensagens",
+                 font=("Segoe UI", 16, "bold"), fg=FG, bg=BG).pack(
+                     anchor="w", padx=6, pady=(14, 4))
+        inbox_box = tk.Frame(frame, bg=BG)
+        inbox_box.pack(fill="x", padx=2)
+
+        inbox_filter = {"aba": "todas"}
+        tabs_bar = tk.Frame(frame, bg=BG)
+        tabs_bar.pack(anchor="w", padx=2, pady=4)
+        for aba, rotulo in (("todas", "TODAS"),
+                            ("prioridade", "⭐ Prioridade"),
+                            ("nao_lida", "Não lido"),
+                            ("lida", "Lido"),
+                            ("resolvida", "Resolvido")):
+            btn(tabs_bar, rotulo,
+                lambda a=aba: (inbox_filter.update(aba=a),
+                               refresh_inbox()))
+
+        def refresh_inbox() -> None:
+            for child in inbox_box.winfo_children():
+                child.destroy()
+            aba = inbox_filter["aba"]
+            items = [i for i in load_feedback()
+                     if aba == "todas"
+                     or (i.get("prioridade") if aba == "prioridade"
+                         else i.get("status") == aba)]
+            items = sorted(items,
+                           key=lambda i: (not i.get("prioridade"),
+                                          i.get("status") == "resolvida",
+                                          -i.get("id", 0)))
+            if not items:
+                tk.Label(inbox_box, text="Nenhuma mensagem.",
+                         font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(
+                             anchor="w", padx=6)
+                return
+            labels = {"nao_lida": "🔴 não lida", "lida": "lida",
+                      "resolvida": "✅ resolvida"}
+            for item in items:
+                card_bg = ("#3a3208" if item.get("prioridade") else
+                           "#0d3318" if item.get("status") == "resolvida"
+                           else CARD)
+                card = tk.Frame(inbox_box, bg=card_bg)
+                card.pack(fill="x", pady=3, padx=2)
+                tk.Label(
+                    card,
+                    text=(f"{'⭐ ' if item.get('prioridade') else ''}"
+                          f"{item.get('nome')} · {item.get('data')} · "
+                          f"{labels.get(item.get('status'), '')}\n"
+                          f"{item.get('texto')}"),
+                    font=("Segoe UI", 9),
+                    fg=MUTED if item.get("status") == "lida" else FG,
+                    bg=card_bg,
+                    justify="left", wraplength=760).pack(
+                        anchor="w", padx=10, pady=6)
+                bar = tk.Frame(card, bg=card_bg)
+                bar.pack(anchor="w", padx=8, pady=(0, 8))
+                btn(bar, "Não lido",
+                    lambda i=item: (update_feedback(i["id"],
+                                                    status="nao_lida"),
+                                    refresh_inbox()))
+                btn(bar, "Marcar lida",
+                    lambda i=item: (update_feedback(i["id"],
+                                                    status="lida"),
+                                    refresh_inbox()))
+                btn(bar, "Resolvido",
+                    lambda i=item: (update_feedback(i["id"],
+                                                    status="resolvida"),
+                                    refresh_inbox()))
+                btn(bar, "⭐ Prioridade",
+                    lambda i=item: (update_feedback(
+                        i["id"],
+                        prioridade=not i.get("prioridade")),
+                        refresh_inbox()))
+
+        btn(frame, "Atualizar mensagens", refresh_inbox)
+        refresh_inbox()
+
         add_output(frame, "admin", height=10)
         refresh_admin_log()
 
