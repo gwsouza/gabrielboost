@@ -10333,7 +10333,7 @@ def _launch_gui_once(theme_name: str,
 
     # ---- Administrador (só com key admin; clientes nem veem a página) ----
     if lic_status.get("tipo") == "admin":
-        frame = make_page("Administrador")
+        frame = scrollable_page("Administrador")
         tk.Label(frame, text="Administrador", font=("Segoe UI", 16, "bold"),
                  fg=FG, bg=BG).pack(anchor="w", padx=6, pady=(4, 2))
         tk.Label(frame, text="Log de comandos executados, ponto de "
