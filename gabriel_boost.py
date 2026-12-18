@@ -3335,6 +3335,11 @@ def _embedded_sensor_temps() -> tuple[float | None, float | None]:
                     cpu = max(cpu or 0, value)
                 elif "Gpu" in str(hw.HardwareType):
                     gpu = max(gpu or 0, value)
+        if cpu is None and not _LHM_HANDLE.get("logged"):
+            _LHM_HANDLE["logged"] = True
+            log_event("SENSOR", "sem temp CPU; hardware="
+                      + ",".join(str(h.HardwareType)
+                                 for h in handle.Hardware))
         return cpu, gpu
     except Exception as exc:
         _LHM_HANDLE["failed"] = True
