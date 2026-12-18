@@ -8838,10 +8838,14 @@ def _launch_gui_once(theme_name: str,
                            text=format_pct(card["pct"]), fill=FG,
                            font=("Segoe UI", 15, "bold"))
         if card["detalhe"]:
-            canvas.create_text(14, 50, anchor="w",
-                               text=truncate_text(card["detalhe"],
-                                                  max(10, (w - 28) // 6)),
-                               fill=MUTED, font=("Segoe UI", 8))
+            is_temp = "°C" in card["detalhe"]
+            canvas.create_text(
+                14, 50, anchor="w",
+                text=truncate_text(card["detalhe"],
+                                   max(10, (w - 28) // 6)),
+                fill=ACCENT if is_temp else MUTED,
+                font=("Segoe UI", 10 if is_temp else 8,
+                      "bold" if is_temp else "normal"))
         bar_y = h - 16
         _round_rect(canvas, 14, bar_y, w - 14, bar_y + 6, 3,
                     fill=OFF, outline="")
