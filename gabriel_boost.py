@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.15 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.16 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.15"
+VERSION = "0.5.16"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -6726,14 +6726,14 @@ def _make_titlebar(root, theme_name: str, pal: dict, title: str,
                        fg=spec["muted"], bg=spec["bg"], width=5,
                        cursor="hand2")
         btn.pack(side="right", fill="y")
-        hover = (spec["close_hover_bg"] if name == "fechar"
-                 else spec["hover_bg"])
-        btn.bind("<Enter>", lambda _e, b=btn, h=hover, n=name: b.config(
-            bg=h, fg="#ffffff" if n == "fechar" else spec["fg"]))
-        btn.bind("<Motion>", lambda _e, b=btn, h=hover, n=name: b.config(
-            bg=h, fg="#ffffff" if n == "fechar" else spec["fg"]))
+        def hover_on(_e, b=btn, n=name):
+            b.config(bg=pal["ACCENT"] if n == "fechar" else pal["BTN_BG"],
+                     fg="#ffffff" if n == "fechar" else pal["FG"])
+
+        btn.bind("<Enter>", hover_on)
+        btn.bind("<Motion>", hover_on)
         btn.bind("<Leave>", lambda _e, b=btn: b.config(
-            bg=spec["bg"], fg=spec["muted"]))
+            bg=pal["BG"], fg=pal["MUTED"]))
         btn.bind("<Button-1>", lambda _e, n=name: actions[n]())
         buttons[name] = btn
 
@@ -7316,7 +7316,7 @@ def _launch_gui_once(theme_name: str,
     import tkinter as tk
     from tkinter import messagebox
 
-    pal = theme_palette(theme_name)
+    pal = dict(theme_palette(theme_name))
     BG, SIDEBAR, CARD, CARD_EDGE = pal["BG"], pal["SIDEBAR"], pal["CARD"], pal["CARD_EDGE"]
     FG, MUTED = pal["FG"], pal["MUTED"]
     ACCENT, ACCENT2, OFF = pal["ACCENT"], pal["ACCENT2"], pal["OFF"]
@@ -7389,13 +7389,25 @@ def _launch_gui_once(theme_name: str,
 
     def toggle_theme() -> None:
         # troca de tema NO LUGAR: remapeia as cores, sem fechar nada
+        nonlocal BG, SIDEBAR, CARD, CARD_EDGE, FG, MUTED
+        nonlocal ACCENT, ACCENT2, OFF, NAV_ACTIVE, NAV_HOVER
+        nonlocal OUTPUT_BG, OUTPUT_FG, BTN_BG, BTN_ACTIVE, OK, INPUT_BG
         old_theme = current_theme["name"]
         new_theme = "white" if old_theme == "dark" else "dark"
         save_theme(new_theme)
         recolor_tree(root, theme_palette(old_theme),
                      theme_palette(new_theme))
         pal.update(theme_palette(new_theme))
+        BG, SIDEBAR, CARD, CARD_EDGE = (pal["BG"], pal["SIDEBAR"],
+                                        pal["CARD"], pal["CARD_EDGE"])
+        FG, MUTED = pal["FG"], pal["MUTED"]
+        ACCENT, ACCENT2, OFF = pal["ACCENT"], pal["ACCENT2"], pal["OFF"]
+        NAV_ACTIVE, NAV_HOVER = pal["NAV_ACTIVE"], pal["NAV_HOVER"]
+        OUTPUT_BG, OUTPUT_FG = pal["OUTPUT_BG"], pal["OUTPUT_FG"]
+        BTN_BG, BTN_ACTIVE, OK = pal["BTN_BG"], pal["BTN_ACTIVE"], pal["OK"]
+        INPUT_BG = pal["INPUT_BG"]
         current_theme["name"] = new_theme
+        refresh_nav()
 
     if custom_chrome:
         _make_titlebar(root, theme_name, pal, f"{APP_NAME} {VERSION}",

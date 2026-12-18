@@ -801,3 +801,8 @@ Maximizar/restaurar direto (sem animação que redesenhava tudo).
 
 Detecção do jogo com tipos Windows declarados (HANDLE 64 bits),
 crash.log via faulthandler e log de início da medição.
+
+### v0.5.16 — tema no lugar sem sobras
+
+Variáveis locais da paleta atualizadas na troca (hover não
+repinta cor antiga); paleta copiada, sem corromper THEMES.
