@@ -2279,3 +2279,15 @@ def test_preferencias_update_preserva_chaves(tmp_path, monkeypatch):
     gb._GS_IMAGE_REFS.append(object())
     gb._clear_image_refs()
     assert gb._GS_IMAGE_REFS == []
+
+
+def test_thermal_verdict():
+    from gabriel_boost import thermal_verdict
+    assert thermal_verdict(None, None)["media"] is None
+    frio = thermal_verdict(40, 45)
+    assert frio["media"] == 42.5 and "frio" in frio["nivel"]
+    quente = thermal_verdict(95, 90)
+    assert "muito quente" in quente["nivel"]
+    assert "pasta térmica" in quente["texto"]
+    assert "thermal pads" in quente["texto"]
+    assert "water" in quente["texto"]

@@ -3329,6 +3329,55 @@ def format_pct(pct: float | None) -> str:
     return "—" if pct is None else f"{pct:.0f}%"
 
 
+def thermal_verdict(cpu_temp: float | None,
+                    gpu_temp: float | None) -> dict:
+    """Média térmica CPU+GPU + recomendação prática por peça."""
+    temps = [t for t in (cpu_temp, gpu_temp) if t is not None]
+    if not temps:
+        return {"media": None, "nivel": "sem dados",
+                "texto": "Temperatura: sem sensor disponível. "
+                         "Instale o LibreHardwareMonitor para medir "
+                         "a CPU; a GPU NVIDIA já é medida."}
+    media = sum(temps) / len(temps)
+    dicas = []
+    if cpu_temp is not None:
+        if cpu_temp >= 90:
+            dicas.append("CPU muito quente: troque a pasta térmica, "
+                         "confira o cooler e considere um water "
+                         "cooler de 240mm+ ou air cooler torre forte.")
+        elif cpu_temp >= 80:
+            dicas.append("CPU quente: pasta térmica nova e limpeza "
+                         "do cooler devem ajudar; water cooler é "
+                         "boa evolução.")
+        elif cpu_temp >= 70:
+            dicas.append("CPU em faixa de trabalho pesado: normal "
+                         "jogando; mantenha o gabinete ventilado.")
+    if gpu_temp is not None:
+        if gpu_temp >= 88:
+            dicas.append("GPU muito quente: troque pasta térmica e "
+                         "thermal pads, limpe as ventoinhas e "
+                         "melhore o fluxo de ar.")
+        elif gpu_temp >= 80:
+            dicas.append("GPU quente: limpeza + pasta térmica/pads "
+                         "novos costumam baixar vários graus.")
+        elif gpu_temp >= 70:
+            dicas.append("GPU em faixa normal de jogo pesado.")
+    if media < 55:
+        nivel = "frio ❄️"
+        dicas.append("PC frio e saudável — nada a fazer.")
+    elif media < 70:
+        nivel = "saudável ✅"
+    elif media < 82:
+        nivel = "quente 🟡"
+    else:
+        nivel = "muito quente 🔥"
+    if not dicas:
+        dicas.append("Temperaturas saudáveis — nada a fazer.")
+    return {"media": media, "nivel": nivel,
+            "texto": f"Temperatura média do PC: {media:.0f} °C "
+                     f"({nivel}) — " + " ".join(dicas)}
+
+
 def usage_cards(usage: dict) -> list[dict]:
     """Cards de uso ao vivo (topo do dashboard), prontos para desenhar."""
     memoria = usage.get("memoria") or {}
@@ -8858,12 +8907,16 @@ def _launch_gui_once(theme_name: str,
                 if isinstance(result, dict):
                     usage_state["usage"] = result
                     render_usage()
+                    thermal_box.set_text(thermal_verdict(
+                        result.get("cpu_temp_c"),
+                        result.get("gpu_temp_c"))["texto"])
 
             run_async(live_usage, done)
         root.after(2000, live_tick)
 
     render_usage()
     render_hw()
+    thermal_box = rounded_box(frame, thermal_verdict(None, None)["texto"])
     tk.Label(frame, text="Checklist de otimização (clique para ir à página)",
              font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
                  anchor="w", padx=6, pady=(10, 4))
