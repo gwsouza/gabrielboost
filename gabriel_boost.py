@@ -6599,6 +6599,53 @@ def _add_resize_handles(root, pal: dict) -> None:
     root._gs_resize_handles = handles
 
 
+def _aa_disc_image(size: int, inner: str, outer: str, bg: str):
+    """Disco com antialiasing e gradiente, gerado por supersampling.
+
+    O canvas do Tk não suaviza bordas (serrilhado); gerar a imagem
+    em 4x e reduzir resolve. Retorna PhotoImage (PPM)."""
+    import tkinter as tk
+
+    def rgb(hex_color: str) -> tuple[int, int, int]:
+        h = hex_color.lstrip("#")
+        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+    scale = 4
+    big = size * scale
+    center = big / 2
+    radius = big / 2 - scale
+    ci, co, cb = rgb(inner), rgb(outer), rgb(bg)
+    rows = []
+    for y in range(size):
+        row = bytearray()
+        for x in range(size):
+            acc = [0, 0, 0]
+            for sy in range(scale):
+                for sx in range(scale):
+                    px = x * scale + sx + 0.5
+                    py = y * scale + sy + 0.5
+                    dist = ((px - center) ** 2 + (py - center) ** 2) ** 0.5
+                    if dist > radius:
+                        color = cb
+                    else:
+                        frac = dist / radius
+                        # gradiente radial + brilho no topo
+                        glow = max(0.0, 1 - ((px - center) ** 2 +
+                                              (py - center * 0.55) ** 2)
+                                   ** 0.5 / radius) * 0.18
+                        color = tuple(
+                            min(255, int(ci[i] + (co[i] - ci[i]) * frac
+                                         + 255 * glow))
+                            for i in range(3))
+                    for i in range(3):
+                        acc[i] += color[i]
+            n = scale * scale
+            row += bytes(acc[i] // n for i in range(3))
+        rows.append(bytes(row))
+    data = f"P6\n{size} {size}\n255\n".encode() + b"".join(rows)
+    return tk.PhotoImage(data=data)
+
+
 def recolor_tree(root, old_pal: dict, new_pal: dict) -> None:
     """Troca o tema sem fechar a janela: remapeia as cores da paleta
     em todos os widgets e itens de canvas já desenhados."""
@@ -9106,12 +9153,19 @@ def _launch_gui_once(theme_name: str,
                               (pal["BORDER_STRONG"] if nothing_selected
                                else ACCENT),
                               width=6)
-        circle.create_oval(cx - 88, cy - 88, cx + 88, cy + 88,
-                           fill=CARD if nothing_selected else
-                           _blend_hex(CARD, ACCENT, 0.16),
-                           outline=pal["BORDER"] if nothing_selected else
-                           _blend_hex(pal["BORDER"], ACCENT, 0.5),
-                           width=1)
+        disc_key = (nothing_selected, pal["BG"], pal["CARD"],
+                    pal["ACCENT"])
+        if clean_state.get("disc_key") != disc_key:
+            clean_state["disc_key"] = disc_key
+            clean_state["disc"] = _aa_disc_image(
+                176,
+                CARD if nothing_selected else
+                _blend_hex(CARD, ACCENT, 0.10),
+                CARD if nothing_selected else
+                _blend_hex(CARD, ACCENT, 0.30),
+                BG)
+            _GS_IMAGE_REFS.append(clean_state["disc"])
+        circle.create_image(cx, cy, image=clean_state["disc"])
         labels = {"idle": ("SCAN", "analisar o PC"),
                   "scanning": ("…", "analisando"),
                   "results": ("LIMPAR", "nada marcado"

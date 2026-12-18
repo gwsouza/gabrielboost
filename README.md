@@ -806,3 +806,5 @@ crash.log via faulthandler e log de início da medição.
 
 Variáveis locais da paleta atualizadas na troca (hover não
 repinta cor antiga); paleta copiada, sem corromper THEMES.
+Botão SCAN com disco antialiasing (supersampling), gradiente
+radial e brilho — sem serrilhado.
