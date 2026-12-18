@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.27 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.28 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.27"
+VERSION = "0.5.28"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -3321,8 +3321,14 @@ def _embedded_sensor_temps() -> tuple[float | None, float | None]:
         handle = _LHM_HANDLE["handle"]
         Hardware = _LHM_HANDLE["hardware"]
         cpu = gpu = None
+        todos = []
         for hw in handle.Hardware:
             hw.Update()
+            todos.append(hw)
+            for sub in hw.SubHardware:
+                sub.Update()
+                todos.append(sub)
+        for hw in todos:
             for sensor in hw.Sensors:
                 if sensor.SensorType != Hardware.SensorType.Temperature:
                     continue
@@ -3337,9 +3343,13 @@ def _embedded_sensor_temps() -> tuple[float | None, float | None]:
                     gpu = max(gpu or 0, value)
         if cpu is None and not _LHM_HANDLE.get("logged"):
             _LHM_HANDLE["logged"] = True
-            log_event("SENSOR", "sem temp CPU; hardware="
-                      + ",".join(str(h.HardwareType)
-                                 for h in handle.Hardware))
+            nomes = []
+            for hw in todos:
+                for sensor in hw.Sensors:
+                    nomes.append(f"{hw.HardwareType}:{sensor.Name}="
+                                 f"{sensor.Value}")
+            log_event("SENSOR", "sem temp CPU; sensores="
+                      + ";".join(nomes[:30]))
         return cpu, gpu
     except Exception as exc:
         _LHM_HANDLE["failed"] = True
