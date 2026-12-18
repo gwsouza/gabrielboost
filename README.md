@@ -796,3 +796,8 @@ watchdog; o app abre direto na janela principal.
 
 Trocar dark/white remapeia as cores sem fechar a janela.
 Maximizar/restaurar direto (sem animação que redesenhava tudo).
+
+### v0.5.15 — medição sem fechar o app
+
+Detecção do jogo com tipos Windows declarados (HANDLE 64 bits),
+crash.log via faulthandler e log de início da medição.

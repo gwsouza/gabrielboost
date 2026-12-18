@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.14 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.15 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.14"
+VERSION = "0.5.15"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -1473,6 +1473,18 @@ def foreground_process_name() -> str | None:
         from ctypes import wintypes
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
+        # tipos declarados: sem isso, HANDLE de 64 bits é truncado
+        # para int e pode derrubar o processo (crash 17/12/2026)
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [
+            wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD)]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return None
@@ -7258,6 +7270,13 @@ def _splash_window(theme_name: str) -> bool:
 
 
 def launch_gui() -> None:
+    try:
+        import faulthandler
+        crash_file = app_data_dir() / "crash.log"
+        faulthandler.enable(
+            file=crash_file.open("a", encoding="utf-8"))
+    except Exception:
+        pass
     _set_app_user_model_id()
     if not acquire_single_instance():
         # já tem um GS Boost aberto: foca a janela dele e sai, sem
@@ -8738,6 +8757,7 @@ def _launch_gui_once(theme_name: str,
     def measure_start() -> None:
         if measure["running"]:
             return
+        log_event("MEDICAO_INICIO", "medição iniciada")
         measure["generation"] += 1
         generation = measure["generation"]
         measure.update(running=True, samples=[], sent=0, game=None,
@@ -8750,6 +8770,7 @@ def _launch_gui_once(theme_name: str,
         if not measure["running"]:
             return
         measure["running"] = False
+        log_event("MEDICAO_INICIO", "medição iniciada")
         measure["generation"] += 1
         stats = ping_statistics(measure["samples"], measure["sent"])
         verdict = measurement_verdict(
