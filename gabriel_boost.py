@@ -10633,8 +10633,9 @@ def _launch_gui_once(theme_name: str,
         btn(bar, "ENVIAR", enviar, primary=True)
         btn(bar, "Cancelar", win.destroy)
 
-    feedback_btn = _GsButton(sidebar, "✉  Fale conosco", open_feedback,
-                             pal, kind="secondary", width=180)
+    feedback_btn = _GsButton(sidebar, pal, "✉  Fale conosco",
+                             open_feedback, kind="secondary",
+                             bg=SIDEBAR)
     feedback_btn.pack(side="bottom", padx=16, pady=(0, 10))
     tk.Frame(sidebar, bg=pal["BORDER"], height=1).pack(
         side="bottom", fill="x", padx=16)
