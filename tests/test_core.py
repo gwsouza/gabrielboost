@@ -1468,10 +1468,10 @@ def test_limpeza_selecao_checkbox():
         "categorias": 0, "arquivos": 0, "mb": 0.0}
 
 
-def test_version_0_5_29():
+def test_version_0_5_30():
     from gabriel_boost import VERSION, is_newer
-    assert VERSION == "0.5.29"
-    assert is_newer(VERSION, "0.5.28")
+    assert VERSION == "0.5.30"
+    assert is_newer(VERSION, "0.5.29")
 
 
 def test_limpeza_categoria_vazia_e_limpo_sem_checkbox():
@@ -2291,3 +2291,16 @@ def test_thermal_verdict():
     assert "pasta térmica" in quente["texto"]
     assert "thermal pads" in quente["texto"]
     assert "water" in quente["texto"]
+
+
+def test_bottleneck_verdict():
+    from gabriel_boost import bottleneck_verdict
+    assert bottleneck_verdict({})["gargalo"] is None
+    r = bottleneck_verdict({"cpu_pct": 95, "gpu_pct": 40,
+                            "memoria": {"pct": 50},
+                            "disco": {"pct": 60}})
+    assert r["gargalo"] == "CPU"
+    r = bottleneck_verdict({"cpu_pct": 20, "gpu_pct": 30,
+                            "memoria": {"pct": 40},
+                            "disco": {"pct": 50}})
+    assert r["gargalo"] is None

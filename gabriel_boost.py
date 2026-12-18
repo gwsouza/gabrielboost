@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GS Boost 0.5.29 — otimizador de PC transparente e reversível (Windows).
+GS Boost 0.5.30 — otimizador de PC transparente e reversível (Windows).
 
 Princípios:
 - Nunca abre, lê ou injeta código no processo de jogos/aplicativos.
@@ -40,7 +40,7 @@ from typing import Any
 APP_NAME = "GS Boost"
 EXE_NAME = "GSBoost"  # nome do executável publicado
 LEGACY_APP_NAME = "GabrielBoost"  # nome antigo (compat. de dados)
-VERSION = "0.5.29"
+VERSION = "0.5.30"
 IS_WINDOWS = sys.platform.startswith("win")
 
 if IS_WINDOWS:
@@ -3468,6 +3468,40 @@ def update_feedback(item_id: int, **changes) -> None:
         if item.get("id") == item_id:
             item.update(changes)
     save_feedback(items)
+
+
+def bottleneck_verdict(usage: dict) -> dict:
+    """Quem está segurando o PC agora: CPU, GPU, RAM ou disco."""
+    memoria = usage.get("memoria") or {}
+    disco = usage.get("disco") or {}
+    candidatos = [
+        ("CPU", usage.get("cpu_pct")),
+        ("GPU", usage.get("gpu_pct")),
+        ("Memória RAM", memoria.get("pct")),
+        ("Armazenamento", disco.get("pct")),
+    ]
+    validos = [(n, v) for n, v in candidatos if v is not None]
+    if not validos:
+        return {"gargalo": None,
+                "texto": "Gargalo: sem dados de uso ainda."}
+    nome, valor = max(validos, key=lambda item: item[1])
+    dicas = {
+        "CPU": "processador no limite; feche background pesado ou "
+               "considere upgrade de CPU.",
+        "GPU": "placa de vídeo no limite; reduza qualidade/resolução "
+               "ou considere upgrade de GPU.",
+        "Memória RAM": "RAM quase cheia; feche programas ou "
+                       "considere mais memória.",
+        "Armazenamento": "disco quase cheio; libere espaço na "
+                         "página Limpeza.",
+    }
+    if valor < 70:
+        return {"gargalo": None,
+                "texto": f"Gargalo: nenhum — o mais usado agora é "
+                         f"{nome} com {valor:.0f}%. PC respirando."}
+    return {"gargalo": nome,
+            "texto": f"Gargalo agora: {nome} com {valor:.0f}% — "
+                     f"{dicas[nome]}"}
 
 
 def thermal_verdict(cpu_temp: float | None,
@@ -9067,6 +9101,8 @@ def _launch_gui_once(theme_name: str,
                     thermal_box.set_text(thermal_verdict(
                         result.get("cpu_temp_c"),
                         result.get("gpu_temp_c"))["texto"])
+                    bottleneck_box.set_text(
+                        bottleneck_verdict(result)["texto"])
 
             run_async(live_usage, done)
         root.after(2000, live_tick)
@@ -9074,6 +9110,7 @@ def _launch_gui_once(theme_name: str,
     render_usage()
     render_hw()
     thermal_box = rounded_box(frame, thermal_verdict(None, None)["texto"])
+    bottleneck_box = rounded_box(frame, bottleneck_verdict({})["texto"])
     tk.Label(frame, text="Checklist de otimização (clique para ir à página)",
              font=("Segoe UI", 11, "bold"), fg=FG, bg=BG).pack(
                  anchor="w", padx=6, pady=(10, 4))
